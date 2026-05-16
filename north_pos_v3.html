@@ -1,0 +1,3041 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>North Coffee — v3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body, html { background: #1a0f08; color: #f5e8d0;
+    font-family: 'Geist', -apple-system, sans-serif; font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased; min-height: 100vh; }
+  #root { min-height: 100vh; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: #1a0f08; }
+  ::-webkit-scrollbar-thumb { background: #3d2817; border-radius: 5px; }
+  ::-webkit-scrollbar-thumb:hover { background: #5d4530; }
+  .serif { font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; }
+  .mono { font-family: 'Geist Mono', monospace; }
+  button { font-family: inherit; cursor: pointer; }
+  input, select, textarea { font-family: inherit; outline: none; }
+  .fade-in { animation: fadeIn 0.3s ease; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+  .slide-up { animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+  .pop { animation: pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
+  @keyframes pop { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: scale(1); } }
+  .shake { animation: shake 0.4s ease; }
+  @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+  .pulse-dot { animation: pulseDot 2s infinite; }
+  @keyframes pulseDot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.6; transform: scale(0.9); } }
+  .loader { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  .loader-icon { width: 32px; height: 32px; border: 3px solid #3d2817; border-top-color: #c9a876;
+    border-radius: 50%; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="root"><div class="loader"><div class="loader-icon"></div></div></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback, useRef } = React;
+
+
+// ============ CONFIGURATION (edit these freely) ============
+const CONFIG = {
+  cafeName: "North Coffee",
+  cafeTagline: "Specialty Coffee · Crafted Daily",
+  cafeWelcome: "Selamat datang",
+  defaultAdminPin: "1234",      // CHANGE this on first use via Admin → Settings
+  storagePrefix: "northpos:",   // localStorage namespace
+};
+
+// ============ FIREBASE CONFIG (auto-loaded from localStorage — paste via in-app Setup Wizard) ============
+// On first run, Setup Wizard opens automatically. Paste your Firebase config there.
+// To reset/change config later: Admin → Settings → Firebase Config → Edit
+const FIREBASE_CONFIG = (() => {
+  try {
+    const v = localStorage.getItem(CONFIG.storagePrefix + "fb_config");
+    if (!v) return { apiKey: "", databaseURL: "" };
+    const parsed = JSON.parse(v);
+    return parsed && typeof parsed === "object" ? parsed : { apiKey: "", databaseURL: "" };
+  } catch (e) {
+    return { apiKey: "", databaseURL: "" };
+  }
+})();
+
+const USE_FIREBASE = !!(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.databaseURL);
+let firebaseDb = null;
+let firebaseAuth = null;
+let firebaseReady = false;
+let firebaseError = null;
+
+if (USE_FIREBASE && window.firebase) {
+  try {
+    firebase.initializeApp(FIREBASE_CONFIG);
+    firebaseDb = firebase.database();
+    firebaseAuth = firebase.auth();
+    firebaseAuth.signInAnonymously()
+      .then(() => { firebaseReady = true; console.log("🔥 Firebase ready"); })
+      .catch(e => { firebaseError = e.message; console.error("Firebase auth failed:", e); });
+  } catch (e) {
+    firebaseError = e.message;
+    console.error("Firebase init failed:", e);
+  }
+}
+
+// Sync these state keys to Firebase
+const FIREBASE_KEYS = ["sales", "stock_init", "extra_menus", "pending_orders", "admin_pin", "cafe_name", "restocks"];
+const firebaseRefs = {};
+if (firebaseDb) {
+  FIREBASE_KEYS.forEach(key => { firebaseRefs[key] = firebaseDb.ref("/data/" + key); });
+}
+
+// ============ ICON COMPONENT ============
+const Icon = ({ name, size = 16, color = "currentColor", style = {} }) => {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (ref.current && window.lucide) {
+      ref.current.innerHTML = "";
+      const i = document.createElement("i");
+      i.setAttribute("data-lucide", name);
+      i.style.width = size + "px";
+      i.style.height = size + "px";
+      ref.current.appendChild(i);
+      window.lucide.createIcons({ attrs: { stroke: color, width: size, height: size } });
+    }
+  }, [name, size, color]);
+  return <span ref={ref} style={{ display: "inline-flex", color, ...style }} />;
+};
+
+// ============ STORAGE + REAL-TIME SYNC LAYER ============
+const channel = window.BroadcastChannel ? new BroadcastChannel("northpos-sync-v2") : null;
+const SP = CONFIG.storagePrefix;
+
+const localGet = (key) => {
+  const v = localStorage.getItem(SP + key);
+  return v ? { value: v } : null;
+};
+const localSet = (key, value) => {
+  localStorage.setItem(SP + key, value);
+  // Broadcast to other tabs (BroadcastChannel doesn't echo to same tab)
+  if (channel) channel.postMessage({ type: "update", key, ts: Date.now() });
+  return { value };
+};
+
+// ============ STATIC DATA ============
+const DEFAULT_STOCK = [
+  { nama: "Susu Fresh Milk", kategori: "Dairy", satuan: "ml", hargaBeli: 224500, qtyPack: 12000, stokAwal: 14000 },
+  { nama: "Kopi", kategori: "Coffee Beans", satuan: "gr", hargaBeli: 195000, qtyPack: 1000, stokAwal: 1500 },
+  { nama: "Krimer", kategori: "Dairy", satuan: "ml", hargaBeli: 40000, qtyPack: 1000, stokAwal: 400 },
+  { nama: "Gula Kelapa", kategori: "Sweetener", satuan: "ml", hargaBeli: 147000, qtyPack: 4500, stokAwal: 4500 },
+  { nama: "Cokelat", kategori: "Powder", satuan: "gr", hargaBeli: 46000, qtyPack: 165, stokAwal: 776 },
+  { nama: "Matcha Dripp", kategori: "Powder", satuan: "gr", hargaBeli: 246000, qtyPack: 760, stokAwal: 600 },
+  { nama: "Syrup Dripp Butterscotch", kategori: "Syrup", satuan: "ml", hargaBeli: 113000, qtyPack: 960, stokAwal: 960 },
+  { nama: "Syrup Dripp Hazelnut", kategori: "Syrup", satuan: "ml", hargaBeli: 91000, qtyPack: 960, stokAwal: 940 },
+  { nama: "Syrup Monin Salted Caramel", kategori: "Syrup", satuan: "ml", hargaBeli: 134000, qtyPack: 700, stokAwal: 402 },
+  { nama: "Syrup Monin Creme Brulee", kategori: "Syrup", satuan: "ml", hargaBeli: 134000, qtyPack: 700, stokAwal: 671 },
+  { nama: "Simple Syrup", kategori: "Syrup", satuan: "ml", hargaBeli: 17500, qtyPack: 1500, stokAwal: 1000 },
+  { nama: "Botol 250ml", kategori: "Packaging", satuan: "pcs", hargaBeli: 179000, qtyPack: 100, stokAwal: 72 },
+  { nama: "Sticker 7x7", kategori: "Packaging", satuan: "pcs", hargaBeli: 78000, qtyPack: 120, stokAwal: 95 },
+  { nama: "Botol 150ml", kategori: "Packaging", satuan: "pcs", hargaBeli: 152000, qtyPack: 100, stokAwal: 24 },
+  { nama: "Sticker 5x5 North", kategori: "Packaging", satuan: "pcs", hargaBeli: 30800, qtyPack: 96, stokAwal: 65 },
+  { nama: "Sticker 5x5 Cokelat", kategori: "Packaging", satuan: "pcs", hargaBeli: 30800, qtyPack: 96, stokAwal: 69 },
+  { nama: "Sticker 5x5 Latte", kategori: "Packaging", satuan: "pcs", hargaBeli: 15400, qtyPack: 48, stokAwal: 45 },
+  { nama: "Botol 1000ml", kategori: "Packaging", satuan: "pcs", hargaBeli: 60000, qtyPack: 10, stokAwal: 14 },
+  { nama: "Oatmilk", kategori: "Dairy", satuan: "ml", hargaBeli: 35000, qtyPack: 1000, stokAwal: 840 },
+];
+
+const RECIPES = [
+  { menu: "North", size: "250ml", hargaJual: 20000, kategori: "Signature", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 30 },
+    { nama: "Gula Kelapa", qty: 20 }, { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Cokelat", size: "250ml", hargaJual: 20000, kategori: "Regular", bahan: [
+    { nama: "Cokelat", qty: 10 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 25 },
+    { nama: "Gula Kelapa", qty: 20 }, { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Latte", size: "250ml", hargaJual: 20000, kategori: "Regular", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 15 },
+    { nama: "Simple Syrup", qty: 10 }, { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Americano", size: "250ml", hargaJual: 20000, kategori: "Regular", bahan: [
+    { nama: "Kopi", qty: 30 }, { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Buterscotch Latte", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 30 },
+    { nama: "Syrup Dripp Butterscotch", qty: 20 }, { nama: "Simple Syrup", qty: 5 },
+    { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Hazelnut Latte", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 30 },
+    { nama: "Syrup Dripp Hazelnut", qty: 20 }, { nama: "Simple Syrup", qty: 5 },
+    { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Salted Caramel", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 30 },
+    { nama: "Syrup Monin Salted Caramel", qty: 15 }, { nama: "Gula Kelapa", qty: 7 },
+    { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Crème Brulee", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 30 },
+    { nama: "Syrup Monin Creme Brulee", qty: 20 }, { nama: "Simple Syrup", qty: 5 },
+    { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Matcha", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Matcha Dripp", qty: 20 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 20 },
+    { nama: "Simple Syrup", qty: 5 }, { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Mocha Hazel", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Cokelat", qty: 6 }, { nama: "Susu Fresh Milk", qty: 160 },
+    { nama: "Krimer", qty: 25 }, { nama: "Gula Kelapa", qty: 5 }, { nama: "Syrup Dripp Hazelnut", qty: 15 },
+    { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Cokelat Hazelnut", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Cokelat", qty: 10 }, { nama: "Susu Fresh Milk", qty: 160 }, { nama: "Krimer", qty: 25 },
+    { nama: "Gula Kelapa", qty: 5 }, { nama: "Syrup Dripp Hazelnut", qty: 15 },
+    { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "North Mini", size: "150ml", hargaJual: 12500, kategori: "Mini", bahan: [
+    { nama: "Susu Fresh Milk", qty: 105 }, { nama: "Kopi", qty: 12 }, { nama: "Gula Kelapa", qty: 12 },
+    { nama: "Krimer", qty: 18 }, { nama: "Botol 150ml", qty: 1 }, { nama: "Sticker 5x5 North", qty: 1 }]},
+  { menu: "Cokelat Mini", size: "150ml", hargaJual: 12500, kategori: "Mini", bahan: [
+    { nama: "Cokelat", qty: 6 }, { nama: "Krimer", qty: 18 }, { nama: "Gula Kelapa", qty: 10 },
+    { nama: "Susu Fresh Milk", qty: 110 }, { nama: "Botol 150ml", qty: 1 }, { nama: "Sticker 5x5 Cokelat", qty: 1 }]},
+  { menu: "Latte Mini", size: "150ml", hargaJual: 12500, kategori: "Mini", bahan: [
+    { nama: "Susu Fresh Milk", qty: 120 }, { nama: "Kopi", qty: 12 }, { nama: "Simple Syrup", qty: 6 },
+    { nama: "Krimer", qty: 12 }, { nama: "Botol 150ml", qty: 1 }, { nama: "Sticker 5x5 Latte", qty: 1 }]},
+  { menu: "Extra Shot", size: "15ml", hargaJual: 5000, kategori: "Add-on", bahan: [
+    { nama: "Kopi", qty: 15 }]},
+  { menu: "North Oat", size: "250ml", hargaJual: 25000, kategori: "Premium", bahan: [
+    { nama: "Kopi", qty: 15 }, { nama: "Oatmilk", qty: 160 }, { nama: "Krimer", qty: 30 },
+    { nama: "Gula Kelapa", qty: 15 }, { nama: "Botol 250ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+  { menu: "Matcha 1 Liter", size: "1000ml", hargaJual: 115000, kategori: "Liter", bahan: [
+    { nama: "Matcha Dripp", qty: 90 }, { nama: "Susu Fresh Milk", qty: 740 }, { nama: "Krimer", qty: 90 },
+    { nama: "Simple Syrup", qty: 20 }, { nama: "Botol 1000ml", qty: 1 }, { nama: "Sticker 7x7", qty: 1 }]},
+];
+
+const MENU_NAME_MAP = {
+  "Butterscotch": "Buterscotch Latte", "Chocolate Hazelnut": "Cokelat Hazelnut",
+  "Mocha Hazelnut": "Mocha Hazel", "Chocolate Mini": "Cokelat Mini",
+  "Chocolate": "Cokelat", "Extra shot": "Extra Shot",
+};
+const normalizeMenuName = (n) => MENU_NAME_MAP[n] || n;
+
+// ============ SEED DATA (loaded on first run when localStorage is empty) ============
+// Extra menus without recipes — admin can fill recipes later
+const SEED_EXTRA_MENUS = [
+  { menu: "Butterscotch 1 Liter", size: "1000ml", hargaJual: 115000, kategori: "Liter" },
+  { menu: "Chocolate Crème Brulee", size: "250ml", hargaJual: 25000, kategori: "Premium" },
+  { menu: "Chocolate Oat", size: "250ml", hargaJual: 25000, kategori: "Premium" },
+];
+
+// Historical sales from North_Inventory_System.xlsx (May 5–12, 2026)
+const SEED_SALES = [
+  {tanggal:"2026-04-01", menu:"Americano", size:250, qty:1},
+  {tanggal:"2026-04-01", menu:"Buterscotch Latte", size:250, qty:1},
+  {tanggal:"2026-04-01", menu:"Cokelat Hazelnut", size:250, qty:3},
+  {tanggal:"2026-04-01", menu:"Crème Brulee", size:250, qty:1},
+  {tanggal:"2026-04-01", menu:"Hazelnut Latte", size:250, qty:1},
+  {tanggal:"2026-04-01", menu:"Matcha", size:250, qty:3},
+  {tanggal:"2026-04-01", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-04-01", menu:"North", size:250, qty:5},
+  {tanggal:"2026-04-01", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-04-01", menu:"Salted Caramel", size:250, qty:2},
+  {tanggal:"2026-04-02", menu:"Americano", size:250, qty:1},
+  {tanggal:"2026-04-02", menu:"Buterscotch Latte", size:250, qty:5},
+  {tanggal:"2026-04-02", menu:"Cokelat Hazelnut", size:250, qty:1},
+  {tanggal:"2026-04-02", menu:"Crème Brulee", size:250, qty:2},
+  {tanggal:"2026-04-02", menu:"Extra Shot", size:15, qty:2},
+  {tanggal:"2026-04-02", menu:"Hazelnut Latte", size:250, qty:1},
+  {tanggal:"2026-04-02", menu:"Latte", size:250, qty:1},
+  {tanggal:"2026-04-02", menu:"Matcha", size:250, qty:2},
+  {tanggal:"2026-04-02", menu:"Mocha Hazel", size:250, qty:3},
+  {tanggal:"2026-04-02", menu:"North", size:250, qty:6},
+  {tanggal:"2026-04-02", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-04-02", menu:"Salted Caramel", size:250, qty:1},
+  {tanggal:"2026-04-06", menu:"Cokelat", size:250, qty:1},
+  {tanggal:"2026-04-06", menu:"Crème Brulee", size:250, qty:1},
+  {tanggal:"2026-04-06", menu:"Matcha", size:250, qty:4},
+  {tanggal:"2026-04-06", menu:"North", size:250, qty:3},
+  {tanggal:"2026-04-06", menu:"Salted Caramel", size:250, qty:2},
+  {tanggal:"2026-04-07", menu:"Buterscotch Latte", size:250, qty:1},
+  {tanggal:"2026-04-07", menu:"Chocolate Crème Brulee", size:250, qty:1},
+  {tanggal:"2026-04-07", menu:"Chocolate Oat", size:250, qty:1},
+  {tanggal:"2026-04-07", menu:"Cokelat", size:250, qty:2},
+  {tanggal:"2026-04-07", menu:"Cokelat Hazelnut", size:250, qty:1},
+  {tanggal:"2026-04-07", menu:"Latte", size:250, qty:1},
+  {tanggal:"2026-04-07", menu:"Matcha", size:250, qty:5},
+  {tanggal:"2026-04-07", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-04-07", menu:"North", size:250, qty:7},
+  {tanggal:"2026-04-07", menu:"Salted Caramel", size:250, qty:1},
+  {tanggal:"2026-04-09", menu:"Buterscotch Latte", size:250, qty:1},
+  {tanggal:"2026-04-09", menu:"Cokelat", size:250, qty:1},
+  {tanggal:"2026-04-09", menu:"Mocha Hazel", size:250, qty:2},
+  {tanggal:"2026-04-09", menu:"North", size:250, qty:6},
+  {tanggal:"2026-04-10", menu:"Cokelat", size:250, qty:1},
+  {tanggal:"2026-04-10", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-04-10", menu:"North", size:250, qty:2},
+  {tanggal:"2026-04-10", menu:"North Oat", size:250, qty:3},
+  {tanggal:"2026-04-13", menu:"Matcha 1 Liter", size:1000, qty:1},
+  {tanggal:"2026-04-15", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-04-15", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-04-16", menu:"Matcha", size:250, qty:2},
+  {tanggal:"2026-04-16", menu:"North", size:250, qty:3},
+  {tanggal:"2026-04-20", menu:"Buterscotch Latte", size:250, qty:1},
+  {tanggal:"2026-04-20", menu:"Cokelat Hazelnut", size:250, qty:1},
+  {tanggal:"2026-04-20", menu:"Matcha", size:250, qty:2},
+  {tanggal:"2026-04-20", menu:"North", size:250, qty:1},
+  {tanggal:"2026-04-21", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-04-21", menu:"North", size:250, qty:4},
+  {tanggal:"2026-04-21", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-04-22", menu:"Hazelnut Latte", size:250, qty:1},
+  {tanggal:"2026-04-22", menu:"Latte", size:250, qty:1},
+  {tanggal:"2026-04-22", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-04-22", menu:"North", size:250, qty:2},
+  {tanggal:"2026-04-23", menu:"Butterscotch 1 Liter", size:1000, qty:1},
+  {tanggal:"2026-04-23", menu:"Cokelat Hazelnut", size:250, qty:1},
+  {tanggal:"2026-04-23", menu:"Extra Shot", size:15, qty:1},
+  {tanggal:"2026-04-23", menu:"Hazelnut Latte", size:250, qty:1},
+  {tanggal:"2026-04-23", menu:"Latte", size:250, qty:1},
+  {tanggal:"2026-04-23", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-04-23", menu:"North", size:250, qty:1},
+  {tanggal:"2026-04-23", menu:"Salted Caramel", size:250, qty:1},
+  {tanggal:"2026-04-24", menu:"Cokelat", size:250, qty:1},
+  {tanggal:"2026-04-24", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-04-24", menu:"North", size:250, qty:2},
+  {tanggal:"2026-04-25", menu:"Cokelat Hazelnut", size:250, qty:5},
+  {tanggal:"2026-04-25", menu:"North", size:250, qty:3},
+  {tanggal:"2026-04-25", menu:"North Oat", size:250, qty:3},
+  {tanggal:"2026-04-27", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-04-27", menu:"North", size:250, qty:4},
+  {tanggal:"2026-04-28", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-04-29", menu:"Extra Shot", size:15, qty:1},
+  {tanggal:"2026-04-29", menu:"Latte", size:250, qty:1},
+  {tanggal:"2026-04-29", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-04-29", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-05-05", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-05-05", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-05-06", menu:"North", size:250, qty:3},
+  {tanggal:"2026-05-08", menu:"Americano", size:250, qty:1},
+  {tanggal:"2026-05-08", menu:"Buterscotch Latte", size:250, qty:2},
+  {tanggal:"2026-05-08", menu:"Cokelat", size:250, qty:5},
+  {tanggal:"2026-05-08", menu:"Crème Brulee", size:250, qty:1},
+  {tanggal:"2026-05-08", menu:"Extra Shot", size:15, qty:1},
+  {tanggal:"2026-05-08", menu:"Hazelnut Latte", size:250, qty:2},
+  {tanggal:"2026-05-08", menu:"Matcha", size:250, qty:4},
+  {tanggal:"2026-05-08", menu:"Matcha 1 Liter", size:1000, qty:1},
+  {tanggal:"2026-05-08", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-05-08", menu:"North", size:250, qty:6},
+  {tanggal:"2026-05-08", menu:"Salted Caramel", size:250, qty:1},
+  {tanggal:"2026-05-09", menu:"Buterscotch Latte", size:250, qty:3},
+  {tanggal:"2026-05-09", menu:"Cokelat Hazelnut", size:250, qty:2},
+  {tanggal:"2026-05-09", menu:"Cokelat Mini", size:150, qty:6},
+  {tanggal:"2026-05-09", menu:"Latte Mini", size:150, qty:4},
+  {tanggal:"2026-05-09", menu:"Matcha", size:250, qty:1},
+  {tanggal:"2026-05-09", menu:"North Mini", size:150, qty:10},
+  {tanggal:"2026-05-09", menu:"Salted Caramel", size:250, qty:2},
+  {tanggal:"2026-05-11", menu:"Americano", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"Buterscotch Latte", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"Cokelat", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"Cokelat Hazelnut", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"Cokelat Mini", size:150, qty:8},
+  {tanggal:"2026-05-11", menu:"Hazelnut Latte", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"Latte Mini", size:150, qty:8},
+  {tanggal:"2026-05-11", menu:"Matcha", size:250, qty:3},
+  {tanggal:"2026-05-11", menu:"Mocha Hazel", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"North", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"North Mini", size:150, qty:11},
+  {tanggal:"2026-05-11", menu:"North Oat", size:250, qty:1},
+  {tanggal:"2026-05-11", menu:"Salted Caramel", size:250, qty:1},
+  {tanggal:"2026-05-12", menu:"Buterscotch Latte", size:250, qty:2},
+  {tanggal:"2026-05-12", menu:"Cokelat Mini", size:150, qty:11},
+  {tanggal:"2026-05-12", menu:"Latte Mini", size:150, qty:3},
+  {tanggal:"2026-05-12", menu:"Matcha", size:250, qty:2},
+  {tanggal:"2026-05-12", menu:"North", size:250, qty:4},
+  {tanggal:"2026-05-12", menu:"North Mini", size:150, qty:8},
+  {tanggal:"2026-05-12", menu:"North Oat", size:250, qty:2},
+];
+
+// Category emoji map for visual flair on customer view
+const CATEGORY_EMOJI = {
+  "Signature": "✨", "Regular": "☕", "Premium": "🌟",
+  "Mini": "🥃", "Add-on": "+", "Extra": "🆕",
+};
+
+// ============ HELPERS ============
+const rp = (n) => {
+  if (n === null || n === undefined || isNaN(n)) return "Rp 0";
+  return "Rp " + Math.round(n).toLocaleString("id-ID");
+};
+const fmtNum = (n) => {
+  if (n === null || n === undefined || isNaN(n)) return "0";
+  return Math.round(n).toLocaleString("id-ID");
+};
+const fmtPct = (n) => {
+  if (n === null || n === undefined || isNaN(n)) return "0%";
+  return (n * 100).toFixed(1) + "%";
+};
+const today = () => {
+  const d = new Date();
+  return d.getFullYear() + "-" +
+         String(d.getMonth() + 1).padStart(2, "0") + "-" +
+         String(d.getDate()).padStart(2, "0");
+};
+
+function parseExcelDate(v) {
+  if (!v) return null;
+  if (v instanceof Date) return v.toISOString().split("T")[0];
+  if (typeof v === "number") {
+    const d = XLSX.SSF.parse_date_code(v);
+    if (!d) return null;
+    return `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
+  }
+  if (typeof v === "string") {
+    const s = v.trim();
+    if (!s) return null;
+    const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
+    const m2 = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+    if (m2) return `${m2[3]}-${m2[2].padStart(2,"0")}-${m2[1].padStart(2,"0")}`;
+    const d = new Date(s);
+    if (!isNaN(d)) return d.toISOString().split("T")[0];
+  }
+  return null;
+}
+
+// Calculate menu availability based on current stock
+function menuAvailability(menu, liveStock) {
+  if (!menu.hasRecipe) return { state: "available", max: 999 };
+  let maxCups = 999;
+  for (const b of menu.bahan) {
+    const stk = liveStock.find(s => s.nama === b.nama);
+    if (!stk) return { state: "available", max: 999 };
+    if (stk.sisa < b.qty) return { state: "out", max: 0 };
+    const possible = Math.floor(stk.sisa / b.qty);
+    if (possible < maxCups) maxCups = possible;
+  }
+  if (maxCups <= 5) return { state: "limited", max: maxCups };
+  return { state: "available", max: maxCups };
+}
+
+// ============ COLORS ============
+const C = {
+  bg: "#1a0f08", bgSoft: "#241710", panel: "#2a1c12", panelLight: "#33231a",
+  border: "#3d2817", borderLight: "#5d4530", cream: "#f5e8d0", creamSoft: "#c9a876",
+  creamMuted: "#8b6f4e", espresso: "#8b5a3c", text: "#f5e8d0", textMuted: "#a08770",
+  textDim: "#6d5942", ok: "#7fb069", warn: "#e8a960", danger: "#d96b4f", accent: "#d4a574",
+};
+
+// ============ FIREBASE SETUP WIZARD ============
+// Walks the owner through Firebase setup with paste-config flow.
+// Saves config to localStorage and reloads to activate.
+function FirebaseSetupWizard({ onClose, isUpdate }) {
+  const [configText, setConfigText] = useState("");
+  const [parsed, setParsed] = useState(null);
+  const [parseError, setParseError] = useState(null);
+  const [testStatus, setTestStatus] = useState(null);
+
+  // Auto-parse pasted config (accepts both JSON and JS object literal)
+  useEffect(() => {
+    if (!configText.trim()) { setParsed(null); setParseError(null); return; }
+    try {
+      let cleaned = configText.trim();
+      // Strip "const firebaseConfig = " prefix if present
+      cleaned = cleaned.replace(/^(?:const|let|var)\s+\w+\s*=\s*/, "");
+      // Strip trailing semicolon
+      cleaned = cleaned.replace(/;\s*$/, "");
+      // Parse as JS object literal
+      const obj = new Function("return (" + cleaned + ")")();
+      if (typeof obj !== "object" || !obj) throw new Error("Bukan object");
+      if (!obj.apiKey) throw new Error("Field 'apiKey' tidak ditemukan");
+      if (!obj.databaseURL) throw new Error("Field 'databaseURL' tidak ditemukan — pastikan Realtime Database sudah dibuat di Firebase Console");
+      if (!obj.projectId) throw new Error("Field 'projectId' tidak ditemukan");
+      setParsed(obj);
+      setParseError(null);
+    } catch (e) {
+      setParsed(null);
+      setParseError(e.message);
+    }
+  }, [configText]);
+
+  const testAndSave = async () => {
+    if (!parsed) return;
+    setTestStatus({ type: "loading", msg: "Menghubungkan ke Firebase..." });
+    let testApp = null;
+    try {
+      // Init temporary Firebase app for testing
+      const appName = "test-" + Date.now();
+      testApp = firebase.initializeApp(parsed, appName);
+      const auth = testApp.auth();
+      await auth.signInAnonymously();
+      const db = testApp.database();
+      // Test write + read
+      const testRef = db.ref("/__connection_test_" + Date.now());
+      await testRef.set({ ts: Date.now(), msg: "ok" });
+      const snap = await testRef.once("value");
+      if (!snap.val()) throw new Error("Test read returned null");
+      await testRef.remove();
+      // Success
+      setTestStatus({ type: "success", msg: "✓ Koneksi berhasil! Menyimpan & reload..." });
+      localStorage.setItem(CONFIG.storagePrefix + "fb_config", JSON.stringify(parsed));
+      setTimeout(() => location.reload(), 1200);
+    } catch (e) {
+      const msg = e.message || String(e);
+      let hint = "";
+      if (msg.includes("Permission denied") || msg.includes("PERMISSION_DENIED")) {
+        hint = "\n\n💡 Database Rules menolak akses. Buka Firebase Console → Realtime Database → Rules, lalu ganti jadi:\n\n{\n  \"rules\": {\n    \".read\": \"auth != null\",\n    \".write\": \"auth != null\"\n  }\n}\n\nKlik Publish lalu test ulang.";
+      } else if (msg.includes("anonymous") || msg.includes("CONFIGURATION_NOT_FOUND")) {
+        hint = "\n\n💡 Anonymous Auth belum diaktifkan. Buka Authentication → Sign-in method → Anonymous → Enable.";
+      } else if (msg.includes("databaseURL") || msg.includes("not a valid")) {
+        hint = "\n\n💡 databaseURL salah. Pastikan formatnya 'https://xxx.firebaseio.com' atau 'https://xxx.firebasedatabase.app'.";
+      }
+      setTestStatus({ type: "error", msg: "❌ " + msg + hint });
+      if (testApp) { try { await testApp.delete(); } catch (e) {} }
+    }
+  };
+
+  return (
+    <div className="fade-in" style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.85)", zIndex: 300,
+      backdropFilter: "blur(10px)", padding: "16px", overflowY: "auto",
+      display: "flex", alignItems: "flex-start", justifyContent: "center",
+    }}>
+      <div className="pop" style={{
+        background: C.panel, border: `1px solid ${C.border}`, borderRadius: "16px",
+        width: "100%", maxWidth: "640px", margin: "32px auto",
+      }}>
+        {/* Header */}
+        <div style={{ padding: "20px 24px", borderBottom: `1px solid ${C.border}`,
+          display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <h2 className="serif" style={{ fontSize: "26px", color: C.cream, lineHeight: 1 }}>
+              {isUpdate ? "Edit Firebase Config" : "🔥 Setup Real-time Sync"}
+            </h2>
+            <p style={{ fontSize: "12px", color: C.textMuted, marginTop: "4px" }}>
+              {isUpdate
+                ? "Update config Firebase Anda di bawah ini"
+                : "Sync data antar device (customer HP + admin + owner) via Firebase — gratis"}
+            </p>
+          </div>
+          {(isUpdate || onClose) && (
+            <button onClick={onClose} style={{
+              background: C.bgSoft, color: C.cream, border: `1px solid ${C.border}`,
+              borderRadius: "8px", width: "32px", height: "32px",
+              display: "inline-flex", alignItems: "center", justifyContent: "center",
+            }}><Icon name="x" size={14} /></button>
+          )}
+        </div>
+
+        {/* Steps */}
+        <div style={{ padding: "20px 24px" }}>
+          <div style={{ fontSize: "11px", color: C.textMuted, letterSpacing: "0.15em",
+            textTransform: "uppercase", fontWeight: 600, marginBottom: "12px" }}>
+            Ikuti 5 langkah ini (~5 menit)
+          </div>
+
+          {/* Step 1 */}
+          <WizardStep n="1" title="Buat Firebase Project">
+            <a href="https://console.firebase.google.com/" target="_blank" rel="noopener" style={wizardLinkStyle}>
+              <Icon name="external-link" size={12} /> Buka Firebase Console
+            </a>
+            <p style={wizardHelpStyle}>Login Google → klik "Add project" → kasih nama bebas (misal: "north-coffee-pos") → skip Analytics → Create.</p>
+          </WizardStep>
+
+          {/* Step 2 */}
+          <WizardStep n="2" title="Enable Realtime Database">
+            <p style={wizardHelpStyle}>
+              Di sidebar kiri Firebase Console: <strong style={{ color: C.cream }}>Build → Realtime Database → Create Database</strong>.
+              Pilih lokasi <strong style={{ color: C.accent }}>Singapore (asia-southeast1)</strong> — paling cepat dari Indonesia.
+              Pilih <strong style={{ color: C.accent }}>"Start in test mode"</strong>.
+            </p>
+          </WizardStep>
+
+          {/* Step 3 */}
+          <WizardStep n="3" title="Enable Anonymous Authentication">
+            <p style={wizardHelpStyle}>
+              Sidebar kiri: <strong style={{ color: C.cream }}>Build → Authentication → Get started</strong> →
+              tab "Sign-in method" → klik "Anonymous" → Enable → Save.
+            </p>
+          </WizardStep>
+
+          {/* Step 4 */}
+          <WizardStep n="4" title="Copy Config Firebase">
+            <p style={wizardHelpStyle}>
+              Klik ⚙️ Settings (kiri atas) → <strong style={{ color: C.cream }}>Project settings</strong> →
+              scroll ke <strong style={{ color: C.cream }}>"Your apps"</strong> → klik ikon <strong style={{ color: C.accent }}>{"</>"}</strong> (Web) →
+              kasih nama bebas → Register app → <strong style={{ color: C.accent }}>copy seluruh object firebaseConfig</strong>.
+            </p>
+          </WizardStep>
+
+          {/* Step 5: Paste */}
+          <WizardStep n="5" title="Paste Config di Sini" active>
+            <textarea
+              value={configText}
+              onChange={e => setConfigText(e.target.value)}
+              placeholder='Contoh paste:&#10;&#10;const firebaseConfig = {&#10;  apiKey: "AIzaSy...",&#10;  authDomain: "xxx.firebaseapp.com",&#10;  databaseURL: "https://xxx.firebasedatabase.app",&#10;  projectId: "xxx",&#10;  ...&#10;};'
+              style={{
+                width: "100%", minHeight: "160px", padding: "12px", background: C.bg,
+                color: C.cream, border: `1px solid ${parseError ? C.danger : parsed ? C.ok : C.border}`,
+                borderRadius: "8px", fontFamily: "Geist Mono, monospace", fontSize: "12px",
+                resize: "vertical", marginBottom: "10px",
+              }}
+            />
+            {parseError && (
+              <div style={{ fontSize: "12px", color: C.danger, marginBottom: "10px",
+                padding: "8px 12px", background: C.danger + "22", borderRadius: "6px" }}>
+                ⚠️ {parseError}
+              </div>
+            )}
+            {parsed && !parseError && (
+              <div style={{ fontSize: "12px", color: C.ok, marginBottom: "10px",
+                padding: "8px 12px", background: C.ok + "22", borderRadius: "6px" }}>
+                ✓ Config valid · Project: <code className="mono">{parsed.projectId}</code>
+              </div>
+            )}
+          </WizardStep>
+
+          {/* Test status */}
+          {testStatus && (
+            <div style={{
+              padding: "12px 14px", borderRadius: "8px", fontSize: "13px",
+              marginBottom: "12px", whiteSpace: "pre-wrap", lineHeight: 1.6,
+              background: testStatus.type === "error" ? C.danger + "22" : testStatus.type === "success" ? C.ok + "22" : C.bgSoft,
+              color: testStatus.type === "error" ? C.danger : testStatus.type === "success" ? C.ok : C.textMuted,
+              border: `1px solid ${testStatus.type === "error" ? C.danger : testStatus.type === "success" ? C.ok : C.border}`,
+            }}>{testStatus.msg}</div>
+          )}
+
+          {/* Action buttons */}
+          <div style={{ display: "flex", gap: "8px", marginTop: "16px", flexWrap: "wrap" }}>
+            <button
+              onClick={testAndSave}
+              disabled={!parsed || testStatus?.type === "loading"}
+              style={{
+                ...btnPrimary, padding: "12px 20px", fontSize: "13px", flex: 1, minWidth: "200px",
+                opacity: (!parsed || testStatus?.type === "loading") ? 0.5 : 1,
+                cursor: (!parsed || testStatus?.type === "loading") ? "not-allowed" : "pointer",
+              }}
+            >
+              <Icon name="zap" size={14} /> Test Koneksi & Simpan
+            </button>
+            {!isUpdate && (
+              <button onClick={onClose} style={{ ...btnSecondary, padding: "12px 16px" }}>
+                Skip — Pakai Mode Lokal
+              </button>
+            )}
+          </div>
+
+          {/* Hint about rules */}
+          <div style={{ marginTop: "16px", padding: "12px 14px", background: C.bgSoft,
+            borderRadius: "8px", fontSize: "12px", color: C.textMuted, lineHeight: 1.6 }}>
+            <strong style={{ color: C.cream }}>💡 Setelah test berhasil:</strong> Disarankan tambah security ke Database Rules.
+            Buka Firebase Console → Realtime Database → tab Rules → ganti dengan:
+            <pre style={{ background: C.bg, padding: "8px", borderRadius: "4px", marginTop: "6px",
+              fontSize: "11px", color: C.accent, overflow: "auto" }}>
+{`{
+  "rules": {
+    ".read": "auth != null",
+    ".write": "auth != null"
+  }
+}`}
+            </pre>
+            Klik Publish — Auth otomatis ditangani oleh app.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WizardStep({ n, title, children, active }) {
+  return (
+    <div style={{ marginBottom: "14px", paddingBottom: "14px",
+      borderBottom: `1px solid ${C.border}` }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" }}>
+        <div style={{
+          width: "26px", height: "26px", borderRadius: "50%",
+          background: active ? C.accent : C.bgSoft,
+          color: active ? C.bg : C.textMuted,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          fontSize: "12px", fontWeight: 700, flexShrink: 0,
+        }}>{n}</div>
+        <strong style={{ color: C.cream, fontSize: "14px" }}>{title}</strong>
+      </div>
+      <div style={{ paddingLeft: "36px" }}>{children}</div>
+    </div>
+  );
+}
+
+const wizardLinkStyle = {
+  display: "inline-flex", alignItems: "center", gap: "6px",
+  padding: "6px 12px", borderRadius: "6px",
+  background: C.bgSoft, color: C.accent, border: `1px solid ${C.border}`,
+  fontSize: "12px", textDecoration: "none", marginBottom: "6px",
+};
+const wizardHelpStyle = {
+  fontSize: "12px", color: C.textMuted, lineHeight: 1.6, margin: "6px 0 0 0",
+};
+
+// ============ MAIN APP ============
+function App() {
+  // Mode & auth — sessionStorage so admin stays logged in for the session, but resets on tab close
+  const [mode, setMode] = useState(() => sessionStorage.getItem(SP + "mode") || "customer");
+  const [adminUnlocked, setAdminUnlocked] = useState(() => sessionStorage.getItem(SP + "admin_unlocked") === "1");
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [pinError, setPinError] = useState(false);
+
+  // Firebase setup wizard — auto-shows if not configured AND user hasn't explicitly skipped
+  const [showWizard, setShowWizard] = useState(() => {
+    if (USE_FIREBASE) return false; // already configured
+    if (sessionStorage.getItem(SP + "skip_wizard") === "1") return false; // user dismissed this session
+    return true; // auto-show on first load
+  });
+  const [wizardIsUpdate, setWizardIsUpdate] = useState(false);
+
+  const closeWizard = () => {
+    sessionStorage.setItem(SP + "skip_wizard", "1");
+    setShowWizard(false);
+    setWizardIsUpdate(false);
+  };
+  const openWizard = (isUpdate) => {
+    setWizardIsUpdate(!!isUpdate);
+    setShowWizard(true);
+  };
+  const clearFirebaseConfig = () => {
+    if (!confirm("Hapus config Firebase? App akan kembali ke mode lokal-only.")) return;
+    localStorage.removeItem(SP + "fb_config");
+    location.reload();
+  };
+
+  // Synced data state
+  const [sales, setSales] = useState([]);
+  const [stockInit, setStockInit] = useState({});
+  const [restocks, setRestocks] = useState([]);  // [{id, tanggal, nama, qty, catatan}]
+  const [extraMenus, setExtraMenus] = useState([]);
+  const [pendingOrders, setPendingOrders] = useState([]);
+  const [adminPin, setAdminPin] = useState(CONFIG.defaultAdminPin);
+  const [cafeName, setCafeName] = useState(CONFIG.cafeName);
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState(null);
+  const [newOrderAlert, setNewOrderAlert] = useState(false);
+
+  // Sync refs to prevent save loops on cross-tab updates
+  const lastSyncRef = useRef({});
+
+  // ===== INITIAL LOAD =====
+  useEffect(() => {
+    const load = (key, fallback) => {
+      const v = localGet(key);
+      if (!v) return fallback;
+      try {
+        const parsed = JSON.parse(v.value);
+        lastSyncRef.current[key] = v.value;
+        return parsed;
+      } catch (e) { return fallback; }
+    };
+    // First-time users get the full historical dataset preloaded.
+    // Already-used localStorage takes precedence (so user's edits aren't wiped).
+    setSales(load("sales", SEED_SALES));
+    setStockInit(load("stock_init", {}));
+    setRestocks(load("restocks", [{id:"r1", tanggal:"2026-05-13", nama:"Krimer", qty:4000, catatan:"Restock historical"}]));
+    setExtraMenus(load("extra_menus", SEED_EXTRA_MENUS));
+    setPendingOrders(load("pending_orders", []));
+    setAdminPin(load("admin_pin", CONFIG.defaultAdminPin));
+    setCafeName(load("cafe_name", CONFIG.cafeName));
+    setLoading(false);
+  }, []);
+
+  // ===== CROSS-TAB SYNC =====
+  useEffect(() => {
+    const applyKey = (key) => {
+      const v = localGet(key);
+      if (!v) return;
+      if (lastSyncRef.current[key] === v.value) return; // already in sync
+      lastSyncRef.current[key] = v.value;
+      try {
+        const parsed = JSON.parse(v.value);
+        if (key === "sales") setSales(parsed);
+        else if (key === "stock_init") setStockInit(parsed);
+        else if (key === "restocks") setRestocks(parsed);
+        else if (key === "extra_menus") setExtraMenus(parsed);
+        else if (key === "pending_orders") {
+          // If we receive a new order while in admin mode, trigger alert flash
+          setPendingOrders(prev => {
+            if (parsed.length > prev.length) setNewOrderAlert(true);
+            return parsed;
+          });
+        }
+        else if (key === "admin_pin") setAdminPin(parsed);
+        else if (key === "cafe_name") setCafeName(parsed);
+      } catch (e) {}
+    };
+
+    const onBroadcast = (e) => { if (e.data?.key) applyKey(e.data.key); };
+    const onStorage = (e) => {
+      if (!e.key?.startsWith(SP)) return;
+      const key = e.key.substring(SP.length);
+      applyKey(key);
+    };
+
+    channel?.addEventListener("message", onBroadcast);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      channel?.removeEventListener("message", onBroadcast);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  // ===== FIREBASE REAL-TIME LISTENERS (cross-device sync) =====
+  useEffect(() => {
+    if (!firebaseDb) return;
+    const handlers = {};
+
+    FIREBASE_KEYS.forEach(key => {
+      const ref = firebaseRefs[key];
+      const handler = (snapshot) => {
+        const raw = snapshot.val();
+        if (raw === null || raw === undefined) return;
+        // Data is stored as JSON string to avoid Firebase's array-to-object conversion
+        let parsed;
+        try {
+          parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        } catch (e) { return; }
+
+        const json = JSON.stringify(parsed);
+        if (lastSyncRef.current[key] === json) return; // already in sync
+        lastSyncRef.current[key] = json;
+        // Update localStorage cache too
+        localStorage.setItem(SP + key, json);
+
+        if (key === "sales") setSales(parsed);
+        else if (key === "stock_init") setStockInit(parsed);
+        else if (key === "restocks") setRestocks(parsed);
+        else if (key === "extra_menus") setExtraMenus(parsed);
+        else if (key === "pending_orders") {
+          setPendingOrders(prev => {
+            if (parsed.length > prev.length) setNewOrderAlert(true);
+            return parsed;
+          });
+        }
+        else if (key === "admin_pin") setAdminPin(parsed);
+        else if (key === "cafe_name") setCafeName(parsed);
+      };
+      ref.on("value", handler);
+      handlers[key] = handler;
+    });
+
+    return () => {
+      FIREBASE_KEYS.forEach(key => firebaseRefs[key]?.off("value", handlers[key]));
+    };
+  }, []);
+
+  // ===== SAVE ON CHANGE (with loop prevention) =====
+  const syncedSave = (key, value) => {
+    const json = JSON.stringify(value);
+    if (lastSyncRef.current[key] === json) return;
+    lastSyncRef.current[key] = json;
+    localSet(key, json);
+    // Push to Firebase (stored as JSON string to avoid array-conversion quirks)
+    if (firebaseRefs[key]) {
+      firebaseRefs[key].set(json).catch(e => console.warn("FB write " + key + ":", e.message));
+    }
+  };
+  useEffect(() => { if (!loading) syncedSave("sales", sales); }, [sales, loading]);
+  useEffect(() => { if (!loading) syncedSave("stock_init", stockInit); }, [stockInit, loading]);
+  useEffect(() => { if (!loading) syncedSave("restocks", restocks); }, [restocks, loading]);
+  useEffect(() => { if (!loading) syncedSave("extra_menus", extraMenus); }, [extraMenus, loading]);
+  useEffect(() => { if (!loading) syncedSave("pending_orders", pendingOrders); }, [pendingOrders, loading]);
+  useEffect(() => { if (!loading) syncedSave("admin_pin", adminPin); }, [adminPin, loading]);
+  useEffect(() => { if (!loading) syncedSave("cafe_name", cafeName); }, [cafeName, loading]);
+
+  // Clear new-order alert when entering admin mode
+  useEffect(() => {
+    if (mode === "admin") setNewOrderAlert(false);
+  }, [mode]);
+
+  // ===== BROWSER NOTIFICATIONS FOR NEW ORDERS =====
+  const prevPendingCountRef = useRef(0);
+  useEffect(() => {
+    // Only notify when admin (or whoever has the page open as admin) sees a NEW order
+    if (pendingOrders.length > prevPendingCountRef.current && prevPendingCountRef.current >= 0) {
+      const newCount = pendingOrders.length - prevPendingCountRef.current;
+      const newOrders = pendingOrders.slice(-newCount);
+      newOrders.forEach(order => {
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          const total = order.items.reduce((a, b) => a + b.qty * b.hargaJual, 0);
+          try {
+            const n = new Notification("🔔 Pesanan baru: " + order.customerName, {
+              body: order.items.length + " item · Rp " + Math.round(total).toLocaleString("id-ID"),
+              tag: order.id,
+              requireInteraction: false,
+            });
+            // Click notification → focus this tab + go to orders
+            n.onclick = () => {
+              window.focus();
+              sessionStorage.setItem(SP + "mode", "admin");
+              setMode("admin");
+              n.close();
+            };
+          } catch (e) { /* notification may fail on file:// or http:// */ }
+        }
+      });
+    }
+    prevPendingCountRef.current = pendingOrders.length;
+  }, [pendingOrders]);
+
+  // ===== DERIVED DATA =====
+  const allMenus = useMemo(() => [
+    ...RECIPES.map(r => ({ menu: r.menu, size: r.size, hargaJual: r.hargaJual, kategori: r.kategori, hasRecipe: true, bahan: r.bahan })),
+    ...extraMenus.map(e => ({ menu: e.menu, size: e.size, hargaJual: e.hargaJual, kategori: e.kategori || "Extra", hasRecipe: false, bahan: [] })),
+  ], [extraMenus]);
+
+  const masterStock = useMemo(() => DEFAULT_STOCK.map(s => ({
+    ...s,
+    stokAwal: stockInit[s.nama] !== undefined ? stockInit[s.nama] : s.stokAwal,
+    hargaPerUnit: s.hargaBeli / s.qtyPack,
+  })), [stockInit]);
+
+  const menuHPP = useMemo(() => {
+    const m = {};
+    RECIPES.forEach(r => {
+      m[r.menu] = r.bahan.reduce((sum, b) => {
+        const st = masterStock.find(s => s.nama === b.nama);
+        return sum + (st ? st.hargaPerUnit * b.qty : 0);
+      }, 0);
+    });
+    return m;
+  }, [masterStock]);
+
+  // Stock reset date — historical sales before this date don't deplete stock
+  // (assumes physical restocks already absorbed prior usage)
+  // Default matches xlsx Reset Pemakaian Sejak: 2026-05-13 (day after latest seed sale)
+  const STOCK_RESET_DATE = "2026-05-13";
+
+  // Stock usage from sales AFTER reset date only
+  const stockUsage = useMemo(() => {
+    const usage = {};
+    sales.forEach(s => {
+      if (s.tanggal < STOCK_RESET_DATE) return; // historical — already absorbed
+      const r = RECIPES.find(x => x.menu === s.menu);
+      if (!r) return;
+      r.bahan.forEach(b => { usage[b.nama] = (usage[b.nama] || 0) + b.qty * s.qty; });
+    });
+    return usage;
+  }, [sales]);
+
+  // Total restocks per ingredient (from RESTOCK log)
+  const totalRestocks = useMemo(() => {
+    const t = {};
+    restocks.forEach(r => {
+      if (r.nama && r.qty) t[r.nama] = (t[r.nama] || 0) + Number(r.qty);
+    });
+    return t;
+  }, [restocks]);
+
+  const liveStock = useMemo(() => masterStock.map(s => {
+    const masuk = totalRestocks[s.nama] || 0;
+    const tersedia = s.stokAwal + masuk;
+    const pemakaian = stockUsage[s.nama] || 0;
+    const sisa = tersedia - pemakaian;
+    const ratio = tersedia > 0 ? sisa / tersedia : 0;
+    let status = "AMAN";
+    if (sisa <= 0) status = "HABIS";
+    else if (ratio <= 0.2) status = "KRITIS";
+    else if (ratio <= 0.4) status = "RENDAH";
+    return { ...s, masuk, tersedia, pemakaian, sisa, ratio, status,
+      nilaiStok: Math.max(0, sisa) * s.hargaPerUnit };
+  }), [masterStock, stockUsage, totalRestocks]);
+
+  const menuSummary = useMemo(() => {
+    const m = {};
+    allMenus.forEach(menu => {
+      m[menu.menu] = { menu: menu.menu, size: menu.size, hargaJual: menu.hargaJual, kategori: menu.kategori,
+        qty: 0, pendapatan: 0, hpp: 0, profit: 0, hasRecipe: menu.hasRecipe };
+    });
+    sales.forEach(s => {
+      const item = m[s.menu];
+      if (!item) {
+        m[s.menu] = { menu: s.menu, size: s.size + "ml", hargaJual: 0, kategori: "Unknown",
+          qty: s.qty, pendapatan: 0, hpp: 0, profit: 0, hasRecipe: false };
+        return;
+      }
+      item.qty += s.qty;
+      item.pendapatan += s.qty * item.hargaJual;
+      const cupHPP = menuHPP[s.menu] || 0;
+      item.hpp += s.qty * cupHPP;
+      item.profit = item.pendapatan - item.hpp;
+    });
+    return Object.values(m);
+  }, [sales, allMenus, menuHPP]);
+
+  const totals = useMemo(() => {
+    const pendapatan = menuSummary.reduce((a, b) => a + b.pendapatan, 0);
+    const hpp = menuSummary.reduce((a, b) => a + b.hpp, 0);
+    const profit = pendapatan - hpp;
+    const totalCup = menuSummary.reduce((a, b) => a + b.qty, 0);
+    const dates = [...new Set(sales.map(s => s.tanggal))];
+    const nilaiStok = liveStock.reduce((a, b) => a + Math.max(0, b.nilaiStok), 0);
+    return { pendapatan, hpp, profit, totalCup, hariAktif: dates.length,
+      margin: pendapatan > 0 ? profit / pendapatan : 0,
+      avgTicket: totalCup > 0 ? pendapatan / totalCup : 0, nilaiStok };
+  }, [menuSummary, sales, liveStock]);
+
+  const salesByDate = useMemo(() => {
+    const m = {};
+    sales.forEach(s => {
+      if (!m[s.tanggal]) m[s.tanggal] = { tanggal: s.tanggal, cup: 0, pendapatan: 0, hpp: 0 };
+      m[s.tanggal].cup += s.qty;
+      const menu = allMenus.find(x => x.menu === s.menu);
+      if (menu) {
+        m[s.tanggal].pendapatan += s.qty * menu.hargaJual;
+        m[s.tanggal].hpp += s.qty * (menuHPP[s.menu] || 0);
+      }
+    });
+    return Object.values(m).sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+      .map(d => ({ ...d, profit: d.pendapatan - d.hpp, margin: d.pendapatan > 0 ? (d.pendapatan - d.hpp) / d.pendapatan : 0 }));
+  }, [sales, allMenus, menuHPP]);
+
+  // ===== HANDLERS =====
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(null), 2500); };
+
+  const addSale = (sale) => { setSales(p => [...p, sale]); showToast(`✓ ${sale.menu} × ${sale.qty}`); };
+  const addBulkSales = (newSales) => { setSales(p => [...p, ...newSales]); showToast(`✓ ${newSales.length} transaksi ditambahkan`); };
+  const removeSale = (idx) => { setSales(p => p.filter((_, i) => i !== idx)); showToast("✓ Dihapus"); };
+  const resetSales = () => { if (confirm("Hapus SEMUA penjualan?")) { setSales([]); showToast("✓ Dihapus"); } };
+  const updateStockInit = (nama, value) => setStockInit(p => ({ ...p, [nama]: value }));
+  const addRestock = (r) => {
+    const entry = { id: "rs-" + Date.now() + "-" + Math.random().toString(36).slice(2,6),
+      tanggal: r.tanggal || today(), nama: r.nama, qty: Number(r.qty), catatan: r.catatan || "" };
+    setRestocks(p => [...p, entry]);
+    showToast(`✓ Restock ${r.nama} +${r.qty}`);
+  };
+  const removeRestock = (id) => { setRestocks(p => p.filter(r => r.id !== id)); showToast("✓ Restock dihapus"); };
+  const addExtraMenu = (m) => { setExtraMenus(p => [...p, m]); showToast(`✓ ${m.menu} ditambahkan`); };
+  const removeExtraMenu = (idx) => setExtraMenus(p => p.filter((_, i) => i !== idx));
+
+  // ===== CUSTOMER ORDER FLOW =====
+  const submitCustomerOrder = (orderData) => {
+    const order = {
+      id: "ord-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      timestamp: new Date().toISOString(),
+      tanggal: today(),
+      ...orderData,
+      status: "pending",
+    };
+    setPendingOrders(p => [...p, order]);
+    return order.id;
+  };
+
+  const confirmPendingOrder = (orderId) => {
+    const order = pendingOrders.find(o => o.id === orderId);
+    if (!order) return;
+    const newSales = order.items.map(item => ({
+      tanggal: today(), menu: item.menu, size: item.size, qty: item.qty,
+    }));
+    setSales(p => [...p, ...newSales]);
+    setPendingOrders(p => p.filter(o => o.id !== orderId));
+    showToast(`✓ Order ${order.customerName || "tanpa nama"} dikonfirmasi`);
+  };
+
+  const rejectPendingOrder = (orderId) => {
+    setPendingOrders(p => p.filter(o => o.id !== orderId));
+    showToast("✓ Order ditolak");
+  };
+
+  // ===== RESET HANDLERS (properly sync via state setters → Firebase) =====
+  const resetToSeed = () => {
+    if (!confirm("Reset SEMUA data ke contoh dari Excel (41 sales, 2 extra menu, stok awal default)? Data saat ini akan hilang di SEMUA device.")) return;
+    setSales(SEED_SALES);
+    setExtraMenus(SEED_EXTRA_MENUS);
+    setPendingOrders([]);
+    setStockInit({}); // back to DEFAULT_STOCK values
+    showToast("✓ Reset ke data contoh");
+  };
+
+  const clearAll = () => {
+    if (!confirm("HAPUS SEMUA DATA dan mulai dari nol di SEMUA device?")) return;
+    if (!confirm("Yakin? Aksi ini tidak bisa di-undo.")) return;
+    setSales([]);
+    setExtraMenus([]);
+    setPendingOrders([]);
+    setStockInit({});
+    showToast("✓ Semua data dihapus");
+  };
+
+  const restockAll = () => {
+    if (!confirm("Reset semua stok awal ke nilai default Excel? Penjualan tetap aman.")) return;
+    setStockInit({});
+    showToast("✓ Stok di-restock ke nilai default");
+  };
+
+  // ===== AUTH =====
+  const tryEnterAdmin = (pin) => {
+    if (pin === adminPin) {
+      sessionStorage.setItem(SP + "admin_unlocked", "1");
+      sessionStorage.setItem(SP + "mode", "admin");
+      setAdminUnlocked(true);
+      setMode("admin");
+      setShowPinModal(false);
+      setPinError(false);
+      return true;
+    }
+    setPinError(true);
+    setTimeout(() => setPinError(false), 500);
+    return false;
+  };
+  const requestAdminMode = () => {
+    if (adminUnlocked) {
+      sessionStorage.setItem(SP + "mode", "admin");
+      setMode("admin");
+    } else {
+      setShowPinModal(true);
+    }
+  };
+  const goCustomerMode = () => {
+    sessionStorage.setItem(SP + "mode", "customer");
+    setMode("customer");
+  };
+  const logoutAdmin = () => {
+    sessionStorage.removeItem(SP + "admin_unlocked");
+    sessionStorage.setItem(SP + "mode", "customer");
+    setAdminUnlocked(false);
+    setMode("customer");
+    showToast("✓ Logged out");
+  };
+
+  // ===== EXCEL IMPORT/EXPORT =====
+  const importFromExcel = async (file) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array", cellDates: true });
+      let newSales = [], newStockInit = {}, newExtraMenus = [];
+      const summary = { sales: 0, stock: 0, extras: 0, skipped: 0, sheets: [] };
+
+      const ipSheet = wb.Sheets["INPUT PENJUALAN"];
+      if (ipSheet) {
+        summary.sheets.push("INPUT PENJUALAN");
+        const rows = XLSX.utils.sheet_to_json(ipSheet, { header: 1, blankrows: false });
+        const headerStr = (rows[0] || []).map(h => String(h || "").toLowerCase()).join("|");
+        const isEnhanced = headerStr.includes("standar");
+        let lastDate = null;
+        for (let i = 1; i < rows.length; i++) {
+          const r = rows[i]; if (!r || r.length === 0) continue;
+          const tgl = parseExcelDate(r[0]); if (tgl) lastDate = tgl;
+          const useDate = tgl || lastDate; if (!useDate) continue;
+          let menuName, size, qty;
+          if (isEnhanced) { menuName = String(r[2] || r[1] || "").trim(); size = parseInt(r[3]); qty = parseFloat(r[4]); }
+          else { menuName = String(r[1] || "").trim(); size = parseInt(r[2]); qty = parseFloat(r[3]); }
+          if (!menuName || isNaN(qty) || qty <= 0) { summary.skipped++; continue; }
+          newSales.push({ tanggal: useDate, menu: normalizeMenuName(menuName), size: isNaN(size) ? 250 : size, qty });
+        }
+        summary.sales = newSales.length;
+      }
+
+      const msSheet = wb.Sheets["MASTER STOCK"];
+      if (msSheet) {
+        summary.sheets.push("MASTER STOCK");
+        const rows = XLSX.utils.sheet_to_json(msSheet, { header: 1, blankrows: false });
+        const headerStr = (rows[0] || []).map(h => String(h || "").toLowerCase()).join("|");
+        const stokAwalIdx = headerStr.includes("harga / unit") || headerStr.includes("harga/unit") ? 6 : 5;
+        for (let i = 1; i < rows.length; i++) {
+          const r = rows[i]; if (!r || !r[0]) continue;
+          const nama = String(r[0]).trim();
+          const stokAwal = parseFloat(r[stokAwalIdx]);
+          if (!isNaN(stokAwal) && DEFAULT_STOCK.find(s => s.nama === nama)) {
+            newStockInit[nama] = stokAwal; summary.stock++;
+          }
+        }
+      }
+
+      const mmSheet = wb.Sheets["MENU MASTER"];
+      if (mmSheet) {
+        summary.sheets.push("MENU MASTER");
+        const rows = XLSX.utils.sheet_to_json(mmSheet, { header: 1, blankrows: false });
+        for (let i = 1; i < rows.length; i++) {
+          const r = rows[i]; if (!r || !r[0]) continue;
+          const menu = String(r[0]).trim();
+          if (menu.toUpperCase() === "TOTAL") continue;
+          const size = String(r[1] || "250ml").trim();
+          const harga = parseFloat(r[2]);
+          if (!RECIPES.find(rc => rc.menu === menu) && !isNaN(harga) && harga > 0) {
+            newExtraMenus.push({ menu, size, hargaJual: harga, kategori: "Extra" });
+            summary.extras++;
+          }
+        }
+      }
+
+      if (newSales.length > 0) setSales(newSales);
+      if (Object.keys(newStockInit).length > 0) setStockInit(newStockInit);
+      if (newExtraMenus.length > 0) setExtraMenus(newExtraMenus);
+      showToast(`✓ ${summary.sales} sales · ${summary.stock} stock · ${summary.extras} extras`);
+      return { ok: true, summary };
+    } catch (e) {
+      showToast("❌ " + e.message);
+      return { ok: false, error: e.message };
+    }
+  };
+
+  const exportToExcel = () => {
+    const stock = DEFAULT_STOCK.map(s => ({ ...s,
+      stokAwal: stockInit[s.nama] !== undefined ? stockInit[s.nama] : s.stokAwal,
+      hargaPerUnit: s.hargaBeli / s.qtyPack }));
+    const hppMap = {};
+    RECIPES.forEach(r => {
+      hppMap[r.menu] = r.bahan.reduce((sum, b) => {
+        const st = stock.find(x => x.nama === b.nama);
+        return sum + (st ? st.hargaPerUnit * b.qty : 0);
+      }, 0);
+    });
+    const allM = [
+      ...RECIPES.map(r => ({ menu: r.menu, size: r.size, hargaJual: r.hargaJual, kategori: r.kategori, hasRecipe: true })),
+      ...extraMenus.map(e => ({ menu: e.menu, size: e.size, hargaJual: e.hargaJual, kategori: e.kategori || "Extra", hasRecipe: false })),
+    ];
+    const usage = {};
+    sales.forEach(sale => {
+      const recipe = RECIPES.find(r => r.menu === sale.menu); if (!recipe) return;
+      recipe.bahan.forEach(b => { usage[b.nama] = (usage[b.nama] || 0) + b.qty * sale.qty; });
+    });
+
+    const wb = XLSX.utils.book_new();
+    const ipRows = [["Tanggal", "Menu (Asli)", "Menu (Standar)", "Size", "Qty Terjual",
+                      "Harga Jual", "Total Pendapatan", "HPP per Cup", "Total HPP", "Profit"]];
+    sales.forEach(s => {
+      const menu = allM.find(m => m.menu === s.menu);
+      const harga = menu ? menu.hargaJual : 0;
+      const hpp = hppMap[s.menu] || 0;
+      ipRows.push([s.tanggal, s.menu, s.menu, s.size, s.qty, harga, s.qty * harga, hpp, s.qty * hpp, s.qty * (harga - hpp)]);
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(ipRows), "INPUT PENJUALAN");
+
+    const msRows = [["Nama Barang", "Kategori", "Satuan", "Harga Beli (per Pack)", "Qty per Pack",
+                      "Harga / Unit", "Stok Awal", "Pemakaian", "Stok Saat Ini", "Status", "Nilai Stok"]];
+    stock.forEach(s => {
+      const pakai = usage[s.nama] || 0;
+      const sisa = s.stokAwal - pakai;
+      const ratio = s.stokAwal > 0 ? sisa / s.stokAwal : 0;
+      const status = sisa <= 0 ? "HABIS" : ratio <= 0.2 ? "KRITIS" : ratio <= 0.4 ? "RENDAH" : "AMAN";
+      msRows.push([s.nama, s.kategori, s.satuan, s.hargaBeli, s.qtyPack, s.hargaPerUnit,
+                    s.stokAwal, pakai, sisa, status, sisa * s.hargaPerUnit]);
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(msRows), "MASTER STOCK");
+
+    const rmRows = [["Menu", "Size", "Bahan", "Qty per Cup", "Harga Jual", "HPP per Cup Contrib"]];
+    RECIPES.forEach(r => {
+      r.bahan.forEach(b => {
+        const st = stock.find(x => x.nama === b.nama);
+        rmRows.push([r.menu, r.size, b.nama, b.qty, r.hargaJual, st ? st.hargaPerUnit * b.qty : 0]);
+      });
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rmRows), "RECIPE MENU");
+
+    const mmRows = [["Menu", "Size", "Harga Jual", "HPP per Cup", "Margin Kotor", "Margin %",
+                      "Total Terjual", "Total Pendapatan", "Total HPP", "Total Profit"]];
+    allM.forEach(m => {
+      const hpp = m.hasRecipe ? (hppMap[m.menu] || 0) : 0;
+      const qty = sales.filter(s => s.menu === m.menu).reduce((a, b) => a + b.qty, 0);
+      const pend = qty * m.hargaJual;
+      const totHPP = qty * hpp;
+      mmRows.push([m.menu, m.size, m.hargaJual, hpp, m.hargaJual - hpp,
+                    m.hargaJual > 0 ? (m.hargaJual - hpp) / m.hargaJual : 0, qty, pend, totHPP, pend - totHPP]);
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(mmRows), "MENU MASTER");
+
+    const totRev = sales.reduce((sum, s) => {
+      const m = allM.find(x => x.menu === s.menu); return sum + (m ? s.qty * m.hargaJual : 0);
+    }, 0);
+    const totHPP_v = sales.reduce((sum, s) => sum + s.qty * (hppMap[s.menu] || 0), 0);
+    const uniqueDates = [...new Set(sales.map(s => s.tanggal))].sort();
+    const dbRows = [
+      [cafeName + " — POS DASHBOARD"], [`Exported: ${new Date().toLocaleString("id-ID")}`], [],
+      ["Total Pendapatan", totRev], ["Total HPP", totHPP_v], ["Total Profit", totRev - totHPP_v],
+      ["Total Cup", sales.reduce((a,b)=>a+b.qty,0)],
+      ["Margin %", totRev > 0 ? (totRev - totHPP_v) / totRev : 0],
+      ["Hari Aktif", uniqueDates.length], [],
+      ["Tanggal", "Cup", "Pendapatan", "HPP", "Profit"],
+    ];
+    uniqueDates.forEach(d => {
+      const ds = sales.filter(s => s.tanggal === d);
+      const cup = ds.reduce((a, b) => a + b.qty, 0);
+      const r = ds.reduce((sum, s) => { const m = allM.find(x => x.menu === s.menu); return sum + (m ? s.qty * m.hargaJual : 0); }, 0);
+      const h = ds.reduce((sum, s) => sum + s.qty * (hppMap[s.menu] || 0), 0);
+      dbRows.push([d, cup, r, h, r - h]);
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dbRows), "DASHBOARD");
+
+    const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+    const blob = new Blob([out], { type: "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `North_POS_${today()}.xlsx`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast("✓ Excel downloaded");
+  };
+
+  if (loading) return <div className="loader"><div className="loader-icon"></div></div>;
+
+  return (
+    <div style={{ minHeight: "100vh" }}>
+      {mode === "customer" ? (
+        <CustomerView
+          cafeName={cafeName}
+          menus={allMenus}
+          liveStock={liveStock}
+          pendingOrders={pendingOrders}
+          onSubmitOrder={submitCustomerOrder}
+          onAdminClick={requestAdminMode}
+        />
+      ) : (
+        <AdminView
+          cafeName={cafeName}
+          sales={sales}
+          allMenus={allMenus}
+          liveStock={liveStock}
+          masterStock={masterStock}
+          menuHPP={menuHPP}
+          menuSummary={menuSummary}
+          totals={totals}
+          salesByDate={salesByDate}
+          pendingOrders={pendingOrders}
+          extraMenus={extraMenus}
+          adminPin={adminPin}
+          stockInit={stockInit}
+          restocks={restocks}
+          onAddSale={addSale}
+          onBulkSales={addBulkSales}
+          onRemoveSale={removeSale}
+          onResetSales={resetSales}
+          onUpdateStockInit={updateStockInit}
+          onAddRestock={addRestock}
+          onRemoveRestock={removeRestock}
+          onAddExtraMenu={addExtraMenu}
+          onRemoveExtraMenu={removeExtraMenu}
+          onConfirmOrder={confirmPendingOrder}
+          onRejectOrder={rejectPendingOrder}
+          onChangePin={setAdminPin}
+          onChangeCafeName={setCafeName}
+          onCustomerView={goCustomerMode}
+          onLogout={logoutAdmin}
+          onExcelImport={importFromExcel}
+          onExcelExport={exportToExcel}
+          onResetToSeed={resetToSeed}
+          onClearAll={clearAll}
+          onRestockAll={restockAll}
+          onOpenWizard={() => openWizard(true)}
+          onClearFirebaseConfig={clearFirebaseConfig}
+          newOrderAlert={newOrderAlert}
+        />
+      )}
+
+      {showPinModal && (
+        <PinModal
+          onSubmit={tryEnterAdmin}
+          onCancel={() => { setShowPinModal(false); setPinError(false); }}
+          error={pinError}
+        />
+      )}
+
+      {showWizard && (
+        <FirebaseSetupWizard
+          onClose={closeWizard}
+          isUpdate={wizardIsUpdate}
+        />
+      )}
+
+      {toast && (
+        <div className="fade-in" style={{
+          position: "fixed", bottom: "24px", left: "50%", transform: "translateX(-50%)",
+          background: C.panel, color: C.cream, padding: "12px 20px", borderRadius: "10px",
+          border: `1px solid ${C.borderLight}`, boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
+          fontSize: "13px", zIndex: 200
+        }}>{toast}</div>
+      )}
+    </div>
+  );
+}
+
+// ============ CUSTOMER VIEW ============
+function CustomerView({ cafeName, menus, liveStock, pendingOrders, onSubmitOrder, onAdminClick }) {
+  const [cart, setCart] = useState([]);
+  const [showCart, setShowCart] = useState(false);
+  const [customerName, setCustomerName] = useState("");
+  const [note, setNote] = useState("");
+  const [submitted, setSubmitted] = useState(null);
+
+  const groupedMenus = useMemo(() => {
+    const g = {};
+    menus.forEach(m => {
+      const avail = menuAvailability(m, liveStock);
+      g[m.kategori] = g[m.kategori] || [];
+      g[m.kategori].push({ ...m, ...avail });
+    });
+    // Order categories
+    const order = ["Signature", "Premium", "Regular", "Mini", "Add-on", "Extra"];
+    const sorted = {};
+    order.forEach(k => { if (g[k]) sorted[k] = g[k]; });
+    Object.keys(g).forEach(k => { if (!sorted[k]) sorted[k] = g[k]; });
+    return sorted;
+  }, [menus, liveStock]);
+
+  const addToCart = (menu) => {
+    if (menu.state === "out") return;
+    setCart(p => {
+      const ex = p.find(c => c.menu === menu.menu);
+      if (ex) {
+        if (ex.qty + 1 > menu.max) return p; // can't exceed available
+        return p.map(c => c.menu === menu.menu ? { ...c, qty: c.qty + 1 } : c);
+      }
+      return [...p, { menu: menu.menu, size: parseInt(menu.size), hargaJual: menu.hargaJual, qty: 1, max: menu.max }];
+    });
+  };
+  const updateQty = (menuName, delta) => {
+    setCart(p => p.map(c => {
+      if (c.menu !== menuName) return c;
+      const newQty = Math.max(0, c.qty + delta);
+      if (delta > 0 && newQty > (c.max || 999)) return c;
+      return { ...c, qty: newQty };
+    }).filter(c => c.qty > 0));
+  };
+  const removeFromCart = (menuName) => setCart(p => p.filter(c => c.menu !== menuName));
+  const cartTotal = cart.reduce((a, b) => a + b.qty * b.hargaJual, 0);
+  const cartCount = cart.reduce((a, b) => a + b.qty, 0);
+
+  const handleSubmit = () => {
+    if (cart.length === 0) return;
+    const id = onSubmitOrder({
+      customerName: customerName.trim() || "Tamu",
+      note: note.trim(),
+      items: cart.map(c => ({ menu: c.menu, size: c.size, qty: c.qty, hargaJual: c.hargaJual })),
+      total: cartTotal,
+    });
+    setSubmitted({ id, customerName: customerName.trim() || "Tamu", total: cartTotal, count: cartCount });
+    setCart([]); setCustomerName(""); setNote(""); setShowCart(false);
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, position: "relative" }}>
+      {/* ===== FIREBASE WARNING BANNER ===== */}
+      {!USE_FIREBASE && (
+        <div style={{
+          background: C.warn + "22", borderBottom: `1px solid ${C.warn}55`,
+          padding: "10px 16px", textAlign: "center", fontSize: "11px", color: C.warn,
+        }}>
+          ⚠️ Mode lokal — data tidak ter-sync ke device lain. Setup Firebase untuk cross-device sync.
+        </div>
+      )}
+
+      {/* ===== HERO ===== */}
+      <div style={{
+        background: `linear-gradient(180deg, ${C.panel} 0%, ${C.bg} 100%)`,
+        padding: "48px 24px 36px",
+        borderBottom: `1px solid ${C.border}`,
+        position: "relative",
+        overflow: "hidden",
+      }}>
+        {/* Subtle coffee bean decoration */}
+        <div style={{
+          position: "absolute", top: "-20px", right: "-30px",
+          fontSize: "180px", opacity: 0.04, color: C.accent,
+          fontFamily: "serif", userSelect: "none", pointerEvents: "none",
+        }}>☕</div>
+
+        <div style={{ maxWidth: "900px", margin: "0 auto", textAlign: "center", position: "relative" }}>
+          <div style={{
+            display: "inline-flex", alignItems: "center", gap: "8px",
+            padding: "6px 14px", borderRadius: "20px",
+            background: C.bgSoft, border: `1px solid ${C.border}`,
+            fontSize: "11px", color: C.textMuted, letterSpacing: "0.15em",
+            textTransform: "uppercase", marginBottom: "20px",
+          }}>
+            <span style={{ width: "6px", height: "6px", borderRadius: "50%",
+              background: C.ok, display: "inline-block" }} className="pulse-dot" />
+            <span>Open · Now Serving</span>
+          </div>
+          <h1 className="serif" style={{
+            fontSize: "64px", color: C.cream, lineHeight: 1, letterSpacing: "0.01em",
+            marginBottom: "10px",
+          }}>{cafeName}</h1>
+          <p style={{ fontSize: "14px", color: C.creamSoft, letterSpacing: "0.05em",
+            marginBottom: "4px", fontStyle: "italic" }} className="serif">
+            <em>{CONFIG.cafeTagline}</em>
+          </p>
+          <p style={{ fontSize: "13px", color: C.textMuted, marginTop: "16px" }}>
+            Silakan pilih menu favorit Anda di bawah ini.
+          </p>
+        </div>
+      </div>
+
+      {/* ===== SUCCESS BANNER ===== */}
+      {submitted && (
+        <div className="slide-up" style={{
+          maxWidth: "900px", margin: "20px auto 0", padding: "0 24px",
+        }}>
+          <div style={{
+            background: `linear-gradient(135deg, ${C.ok}33 0%, ${C.ok}11 100%)`,
+            border: `1px solid ${C.ok}`, borderRadius: "12px", padding: "16px 20px",
+            display: "flex", justifyContent: "space-between", alignItems: "center",
+            flexWrap: "wrap", gap: "12px",
+          }}>
+            <div>
+              <div style={{ fontSize: "13px", color: C.ok, fontWeight: 600, marginBottom: "4px" }}>
+                ✓ Pesanan terkirim ke kasir
+              </div>
+              <div style={{ fontSize: "12px", color: C.textMuted }}>
+                Atas nama <strong style={{ color: C.cream }}>{submitted.customerName}</strong> · {submitted.count} item · {rp(submitted.total)}
+                <span className="mono" style={{ marginLeft: "8px", color: C.textDim }}>#{submitted.id.slice(-6)}</span>
+              </div>
+            </div>
+            <button onClick={() => setSubmitted(null)} style={{
+              background: "transparent", color: C.textMuted, border: "none", padding: "4px",
+            }}><Icon name="x" size={16} /></button>
+          </div>
+        </div>
+      )}
+
+      {/* ===== MENU GRID ===== */}
+      <div style={{ maxWidth: "1100px", margin: "0 auto", padding: "36px 24px 120px" }}>
+        {Object.entries(groupedMenus).map(([kat, items]) => (
+          <div key={kat} style={{ marginBottom: "44px" }}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: "12px", marginBottom: "20px",
+              borderBottom: `1px solid ${C.border}`, paddingBottom: "12px" }}>
+              <span style={{ fontSize: "22px" }}>{CATEGORY_EMOJI[kat] || "·"}</span>
+              <h2 className="serif" style={{ fontSize: "32px", color: C.cream, lineHeight: 1 }}>{kat}</h2>
+              <span style={{ fontSize: "12px", color: C.textMuted, marginLeft: "auto" }}>
+                {items.length} menu
+              </span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "14px" }}>
+              {items.map(m => <CustomerMenuCard key={m.menu} menu={m} onAdd={() => addToCart(m)} />)}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* ===== FLOATING CART BUTTON ===== */}
+      {cartCount > 0 && !showCart && (
+        <button onClick={() => setShowCart(true)} className="pop" style={{
+          position: "fixed", bottom: "24px", right: "24px", zIndex: 50,
+          background: `linear-gradient(135deg, ${C.espresso}, ${C.accent})`,
+          color: C.bg, border: "none", borderRadius: "16px",
+          padding: "14px 22px", fontSize: "14px", fontWeight: 600,
+          boxShadow: "0 8px 24px rgba(0,0,0,0.5), 0 0 0 1px rgba(212,165,116,0.3)",
+          display: "flex", alignItems: "center", gap: "10px",
+        }}>
+          <Icon name="shopping-bag" size={16} color={C.bg} />
+          <span>{cartCount} item</span>
+          <span style={{ opacity: 0.7, fontWeight: 400 }}>·</span>
+          <span className="serif" style={{ fontSize: "16px" }}>{rp(cartTotal)}</span>
+        </button>
+      )}
+
+      {/* ===== CART DRAWER ===== */}
+      {showCart && (
+        <CartDrawer
+          cart={cart} cartTotal={cartTotal}
+          customerName={customerName} setCustomerName={setCustomerName}
+          note={note} setNote={setNote}
+          onUpdateQty={updateQty} onRemove={removeFromCart}
+          onSubmit={handleSubmit} onClose={() => setShowCart(false)}
+        />
+      )}
+
+      {/* ===== ADMIN CORNER ===== */}
+      <button onClick={onAdminClick} style={{
+        position: "fixed", bottom: "16px", left: "16px", zIndex: 40,
+        background: "transparent", color: C.textDim, border: `1px solid ${C.border}`,
+        borderRadius: "8px", padding: "6px 12px", fontSize: "11px",
+        display: "flex", alignItems: "center", gap: "6px",
+        letterSpacing: "0.1em", textTransform: "uppercase", opacity: 0.6,
+      }} onMouseEnter={e => { e.currentTarget.style.opacity = "1"; e.currentTarget.style.color = C.cream; }}
+        onMouseLeave={e => { e.currentTarget.style.opacity = "0.6"; e.currentTarget.style.color = C.textDim; }}>
+        <Icon name="lock" size={11} /> Admin
+      </button>
+
+      {/* ===== FOOTER ===== */}
+      <div style={{ textAlign: "center", padding: "16px", color: C.textDim, fontSize: "11px",
+        borderTop: `1px solid ${C.border}`, marginTop: "20px" }}>
+        {cafeName} · Powered by self-hosted POS
+      </div>
+    </div>
+  );
+}
+
+function CustomerMenuCard({ menu, onAdd }) {
+  const isOut = menu.state === "out";
+  const isLimited = menu.state === "limited";
+  return (
+    <div style={{
+      background: C.panel, border: `1px solid ${isOut ? C.border : C.border}`,
+      borderRadius: "14px", padding: "20px", position: "relative",
+      transition: "all 0.2s ease", opacity: isOut ? 0.55 : 1,
+      cursor: isOut ? "not-allowed" : "pointer",
+    }} onClick={() => !isOut && onAdd()}
+       onMouseEnter={e => { if (!isOut) { e.currentTarget.style.borderColor = C.accent; e.currentTarget.style.transform = "translateY(-2px)"; } }}
+       onMouseLeave={e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.transform = "translateY(0)"; }}>
+      {/* Status badge */}
+      {isOut && (
+        <div style={{ position: "absolute", top: "12px", right: "12px",
+          background: C.danger, color: C.cream, padding: "3px 10px", borderRadius: "8px",
+          fontSize: "9px", fontWeight: 700, letterSpacing: "0.1em" }}>SOLD OUT</div>
+      )}
+      {isLimited && (
+        <div style={{ position: "absolute", top: "12px", right: "12px",
+          background: C.warn + "33", color: C.warn, padding: "3px 10px", borderRadius: "8px",
+          fontSize: "9px", fontWeight: 700, letterSpacing: "0.1em",
+          border: `1px solid ${C.warn}55` }}>SISA {menu.max}</div>
+      )}
+
+      <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.15em",
+        textTransform: "uppercase", marginBottom: "8px" }}>{menu.size}</div>
+      <h3 className="serif" style={{ fontSize: "24px", color: C.cream, lineHeight: 1.15, marginBottom: "16px" }}>
+        {menu.menu}
+      </h3>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div className="mono" style={{ fontSize: "20px", color: C.accent, fontWeight: 500 }}>
+          {rp(menu.hargaJual)}
+        </div>
+        {!isOut && (
+          <div style={{
+            width: "36px", height: "36px", borderRadius: "10px",
+            background: C.bgSoft, color: C.cream,
+            display: "flex", alignItems: "center", justifyContent: "center",
+            border: `1px solid ${C.border}`,
+          }}>
+            <Icon name="plus" size={16} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CartDrawer({ cart, cartTotal, customerName, setCustomerName, note, setNote,
+                      onUpdateQty, onRemove, onSubmit, onClose }) {
+  return (
+    <>
+      <div onClick={onClose} className="fade-in" style={{
+        position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 100, backdropFilter: "blur(4px)",
+      }} />
+      <div className="slide-up" style={{
+        position: "fixed", right: 0, top: 0, bottom: 0, width: "100%", maxWidth: "440px",
+        background: C.panel, zIndex: 101, display: "flex", flexDirection: "column",
+        borderLeft: `1px solid ${C.border}`, boxShadow: "-10px 0 30px rgba(0,0,0,0.4)",
+      }}>
+        <div style={{ padding: "20px 24px", borderBottom: `1px solid ${C.border}`,
+          display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <div className="serif" style={{ fontSize: "26px", color: C.cream, lineHeight: 1 }}>Pesanan Anda</div>
+            <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "4px" }}>
+              {cart.length === 0 ? "Keranjang kosong" : `${cart.reduce((a,b)=>a+b.qty,0)} item`}
+            </div>
+          </div>
+          <button onClick={onClose} style={{
+            background: C.bgSoft, color: C.cream, border: `1px solid ${C.border}`,
+            borderRadius: "8px", width: "36px", height: "36px",
+            display: "inline-flex", alignItems: "center", justifyContent: "center",
+          }}><Icon name="x" size={16} /></button>
+        </div>
+
+        <div style={{ flex: 1, overflowY: "auto", padding: "8px 0" }}>
+          {cart.length === 0 ? (
+            <div style={{ padding: "60px 24px", textAlign: "center", color: C.textMuted }}>
+              <Icon name="shopping-bag" size={48} color={C.textDim} style={{ marginBottom: "16px" }} />
+              <div style={{ fontSize: "14px" }}>Belum ada item dipilih</div>
+            </div>
+          ) : (
+            cart.map(item => (
+              <div key={item.menu} style={{ padding: "14px 24px", borderBottom: `1px solid ${C.bgSoft}` }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
+                  <div style={{ flex: 1 }}>
+                    <div className="serif" style={{ fontSize: "18px", color: C.cream, lineHeight: 1.2 }}>{item.menu}</div>
+                    <div className="mono" style={{ fontSize: "11px", color: C.textMuted, marginTop: "3px" }}>
+                      {item.size}ml · {rp(item.hargaJual)}
+                    </div>
+                  </div>
+                  <button onClick={() => onRemove(item.menu)} style={{
+                    background: "transparent", color: C.textDim, border: "none", padding: "4px",
+                  }}><Icon name="trash-2" size={14} /></button>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <button onClick={() => onUpdateQty(item.menu, -1)} style={qtyBtnStyle}><Icon name="minus" size={12} /></button>
+                    <span className="mono" style={{ minWidth: "28px", textAlign: "center", color: C.cream, fontSize: "15px" }}>{item.qty}</span>
+                    <button onClick={() => onUpdateQty(item.menu, 1)} style={qtyBtnStyle}><Icon name="plus" size={12} /></button>
+                  </div>
+                  <div className="mono" style={{ fontSize: "14px", color: C.accent, fontWeight: 500 }}>
+                    {rp(item.qty * item.hargaJual)}
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {cart.length > 0 && (
+          <div style={{ padding: "16px 24px", borderTop: `1px solid ${C.border}`, background: C.panelLight }}>
+            <div style={{ marginBottom: "12px" }}>
+              <label style={{ fontSize: "11px", color: C.textMuted, letterSpacing: "0.1em",
+                textTransform: "uppercase", display: "block", marginBottom: "6px" }}>Nama (opsional)</label>
+              <input value={customerName} onChange={e => setCustomerName(e.target.value)}
+                placeholder="Masukkan nama Anda" style={inputStyle} />
+            </div>
+            <div style={{ marginBottom: "16px" }}>
+              <label style={{ fontSize: "11px", color: C.textMuted, letterSpacing: "0.1em",
+                textTransform: "uppercase", display: "block", marginBottom: "6px" }}>Catatan (opsional)</label>
+              <input value={note} onChange={e => setNote(e.target.value)}
+                placeholder="Less sugar, no ice, dll." style={inputStyle} />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "14px",
+              padding: "10px 0", borderTop: `1px solid ${C.border}`, borderBottom: `1px solid ${C.border}`,
+              alignItems: "baseline" }}>
+              <span style={{ fontSize: "13px", color: C.textMuted, letterSpacing: "0.05em" }}>Total</span>
+              <span className="serif" style={{ fontSize: "28px", color: C.accent }}>{rp(cartTotal)}</span>
+            </div>
+            <button onClick={onSubmit} style={{
+              width: "100%", padding: "16px", borderRadius: "12px",
+              background: `linear-gradient(135deg, ${C.espresso}, ${C.accent})`,
+              color: C.bg, border: "none", fontSize: "14px", fontWeight: 700,
+              letterSpacing: "0.1em", textTransform: "uppercase",
+            }}>Kirim Pesanan ke Kasir</button>
+            <div style={{ fontSize: "11px", color: C.textMuted, textAlign: "center",
+              marginTop: "10px", lineHeight: 1.5 }}>
+              Pesanan akan masuk ke layar kasir untuk dikonfirmasi.
+              Mohon tunggu konfirmasi dari staff kami.
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ============ PIN MODAL ============
+function PinModal({ onSubmit, onCancel, error }) {
+  const [pin, setPin] = useState("");
+  useEffect(() => { if (error) setPin(""); }, [error]);
+
+  const handlePress = (digit) => {
+    if (pin.length >= 6) return;
+    const newPin = pin + digit;
+    setPin(newPin);
+  };
+  const handleClear = () => setPin("");
+  const handleBackspace = () => setPin(p => p.slice(0, -1));
+  const handleSubmit = () => { if (pin.length >= 4) onSubmit(pin); };
+
+  // Auto-submit when PIN is 4+ digits and enter pressed via keyboard
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key >= "0" && e.key <= "9") handlePress(e.key);
+      else if (e.key === "Backspace") handleBackspace();
+      else if (e.key === "Enter") handleSubmit();
+      else if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pin]);
+
+  return (
+    <div onClick={onCancel} className="fade-in" style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 200,
+      display: "flex", alignItems: "center", justifyContent: "center",
+      backdropFilter: "blur(8px)", padding: "20px",
+    }}>
+      <div onClick={e => e.stopPropagation()} className={error ? "shake" : "pop"} style={{
+        background: C.panel, border: `1px solid ${C.border}`, borderRadius: "20px",
+        padding: "32px", width: "100%", maxWidth: "360px", textAlign: "center",
+      }}>
+        <div style={{ width: "48px", height: "48px", borderRadius: "14px",
+          background: `linear-gradient(135deg, ${C.espresso}, ${C.border})`,
+          margin: "0 auto 16px", display: "flex", alignItems: "center", justifyContent: "center",
+          border: `1px solid ${C.borderLight}` }}>
+          <Icon name="lock" size={20} color={C.cream} />
+        </div>
+        <h2 className="serif" style={{ fontSize: "24px", color: C.cream, marginBottom: "4px" }}>Admin Login</h2>
+        <p style={{ fontSize: "12px", color: C.textMuted, marginBottom: "24px" }}>Masukkan PIN untuk akses admin</p>
+
+        {/* PIN display */}
+        <div style={{ display: "flex", justifyContent: "center", gap: "10px", marginBottom: "24px" }}>
+          {[0, 1, 2, 3, 4, 5].map(i => (
+            <div key={i} style={{
+              width: "14px", height: "14px", borderRadius: "50%",
+              background: i < pin.length ? (error ? C.danger : C.accent) : "transparent",
+              border: `2px solid ${i < pin.length ? (error ? C.danger : C.accent) : C.border}`,
+              transition: "all 0.15s",
+            }} />
+          ))}
+        </div>
+        {error && <div style={{ fontSize: "12px", color: C.danger, marginBottom: "12px" }}>PIN salah, coba lagi</div>}
+
+        {/* Number pad */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px", marginBottom: "16px" }}>
+          {[1,2,3,4,5,6,7,8,9].map(n => (
+            <button key={n} onClick={() => handlePress(String(n))} style={pinBtnStyle}>{n}</button>
+          ))}
+          <button onClick={handleClear} style={{ ...pinBtnStyle, fontSize: "11px", letterSpacing: "0.1em" }}>CLR</button>
+          <button onClick={() => handlePress("0")} style={pinBtnStyle}>0</button>
+          <button onClick={handleBackspace} style={pinBtnStyle}>
+            <Icon name="delete" size={18} color={C.cream} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: "8px" }}>
+          <button onClick={onCancel} style={{ ...btnSecondary, flex: 1, padding: "11px" }}>Batal</button>
+          <button onClick={handleSubmit} disabled={pin.length < 4} style={{
+            ...btnPrimary, flex: 1, padding: "11px", opacity: pin.length < 4 ? 0.5 : 1,
+          }}>Masuk</button>
+        </div>
+
+        <div style={{ marginTop: "16px", padding: "10px 12px", background: C.bgSoft,
+          borderRadius: "8px", fontSize: "11px", color: C.textMuted, lineHeight: 1.5 }}>
+          Default PIN: <code className="mono" style={{ color: C.accent }}>1234</code> · Ubah di Settings setelah login
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============ ADMIN VIEW ============
+function AdminView({
+  cafeName, sales, allMenus, liveStock, masterStock, menuHPP, menuSummary, totals, salesByDate,
+  pendingOrders, extraMenus, adminPin, stockInit, restocks,
+  onAddSale, onBulkSales, onRemoveSale, onResetSales, onUpdateStockInit,
+  onAddRestock, onRemoveRestock,
+  onAddExtraMenu, onRemoveExtraMenu, onConfirmOrder, onRejectOrder,
+  onChangePin, onChangeCafeName, onCustomerView, onLogout,
+  onExcelImport, onExcelExport, onResetToSeed, onClearAll, onRestockAll,
+  onOpenWizard, onClearFirebaseConfig, newOrderAlert,
+}) {
+  const [tab, setTab] = useState("pos");
+  // Count critical/habis items for badge
+  const stockAlertCount = liveStock.filter(s => s.status === "HABIS" || s.status === "KRITIS").length;
+  const tabs = [
+    { id: "pos", label: "POS", icon: "shopping-cart" },
+    { id: "orders", label: "Pesanan", icon: "bell", badge: pendingOrders.length },
+    { id: "dashboard", label: "Dashboard", icon: "trending-up" },
+    { id: "stock", label: "Stok", icon: "package", badge: stockAlertCount, badgeColor: C.danger },
+    { id: "restock", label: "Restock", icon: "plus-circle" },
+    { id: "menu", label: "Menu", icon: "book-open" },
+    { id: "data", label: "Data", icon: "database" },
+    { id: "settings", label: "Settings", icon: "settings" },
+  ];
+
+  return (
+    <div style={{ minHeight: "100vh", paddingBottom: "60px" }}>
+      {/* ===== FIREBASE WARNING BANNER ===== */}
+      {!USE_FIREBASE && (
+        <div style={{
+          background: C.warn + "22", borderBottom: `1px solid ${C.warn}55`,
+          padding: "8px 16px", textAlign: "center", fontSize: "11px", color: C.warn,
+        }}>
+          ⚠️ Mode lokal — data hanya di device ini. Buka <strong>Settings → Setup Wizard</strong> untuk aktifkan sync ke semua device.
+        </div>
+      )}
+      <header style={{ background: `linear-gradient(180deg, ${C.panel} 0%, ${C.bgSoft} 100%)`,
+        borderBottom: `1px solid ${C.border}`, padding: "16px 24px" }}>
+        <div style={{ maxWidth: "1400px", margin: "0 auto", display: "flex", alignItems: "center",
+          justifyContent: "space-between", gap: "16px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+            <div style={{ width: "40px", height: "40px", borderRadius: "11px",
+              background: `linear-gradient(135deg, ${C.espresso}, ${C.border})`,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              border: `1px solid ${C.borderLight}` }}>
+              <Icon name="coffee" size={20} color={C.cream} />
+            </div>
+            <div>
+              <div className="serif" style={{ fontSize: "22px", lineHeight: 1, color: C.cream }}>{cafeName}</div>
+              <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.15em",
+                textTransform: "uppercase", marginTop: "2px" }}>Admin Panel · POS</div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <button onClick={onCustomerView} style={{ ...btnSecondary, padding: "7px 12px" }}>
+              <Icon name="monitor" size={13} /> Customer View
+            </button>
+            <button onClick={onLogout} style={{ ...btnSecondary, padding: "7px 12px", color: C.danger, borderColor: C.danger + "55" }}>
+              <Icon name="log-out" size={13} /> Logout
+            </button>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div style={{ maxWidth: "1400px", margin: "16px auto 0",
+          display: "flex", gap: "4px", overflowX: "auto", scrollbarWidth: "none" }}>
+          {tabs.map(t => {
+            const active = tab === t.id;
+            const showPulse = t.id === "orders" && newOrderAlert;
+            return (
+              <button key={t.id} onClick={() => setTab(t.id)} className={showPulse ? "pulse-dot" : ""} style={{
+                display: "flex", alignItems: "center", gap: "8px",
+                padding: "8px 14px", borderRadius: "8px",
+                background: active ? C.espresso : "transparent",
+                color: active ? C.cream : C.textMuted,
+                border: `1px solid ${active ? C.borderLight : "transparent"}`,
+                fontSize: "13px", fontWeight: 500, whiteSpace: "nowrap",
+                position: "relative",
+              }}>
+                <Icon name={t.icon} size={14} color={active ? C.cream : C.textMuted} />
+                <span>{t.label}</span>
+                {t.badge > 0 && (
+                  <span style={{
+                    background: t.badgeColor || C.danger, color: C.cream, fontSize: "10px",
+                    fontWeight: 700, padding: "1px 6px", borderRadius: "10px",
+                    marginLeft: "2px",
+                  }}>{t.badge}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      <main style={{ maxWidth: "1400px", margin: "0 auto", padding: "28px 24px" }}>
+        {tab === "pos" && <POSTab menus={allMenus} onAddSale={onAddSale} sales={sales} onRemoveSale={onRemoveSale} />}
+        {tab === "orders" && <OrdersTab orders={pendingOrders} onConfirm={onConfirmOrder} onReject={onRejectOrder} />}
+        {tab === "dashboard" && <DashboardTab totals={totals} menuSummary={menuSummary} salesByDate={salesByDate} liveStock={liveStock} />}
+        {tab === "stock" && <StockTab stock={liveStock} onUpdate={onUpdateStockInit} onGoRestock={() => setTab("restock")} />}
+        {tab === "restock" && <RestockTab restocks={restocks} stock={liveStock}
+          onAdd={onAddRestock} onRemove={onRemoveRestock} />}
+        {tab === "menu" && <MenuTab menus={allMenus} menuHPP={menuHPP} menuSummary={menuSummary}
+          extraMenus={extraMenus} onAddExtra={onAddExtraMenu} onRemoveExtra={onRemoveExtraMenu} />}
+        {tab === "data" && <DataTab sales={sales} liveStock={liveStock} menuSummary={menuSummary} totals={totals}
+          salesByDate={salesByDate} onBulkImport={onBulkSales} onReset={onResetSales}
+          onExcelImport={onExcelImport} onExcelExport={onExcelExport} />}
+        {tab === "settings" && <SettingsTab cafeName={cafeName} adminPin={adminPin}
+          onChangePin={onChangePin} onChangeCafeName={onChangeCafeName}
+          onResetToSeed={onResetToSeed} onClearAll={onClearAll} onRestockAll={onRestockAll}
+          onOpenWizard={onOpenWizard} onClearFirebaseConfig={onClearFirebaseConfig} />}
+      </main>
+    </div>
+  );
+}
+
+// ============ ADMIN: ORDERS TAB ============
+function OrdersTab({ orders, onConfirm, onReject }) {
+  return (
+    <div className="fade-in">
+      <PageTitle title="Pesanan Masuk" subtitle="Pesanan dari customer view · konfirmasi untuk catat sebagai sale" />
+      {orders.length === 0 ? (
+        <div style={{ padding: "60px 20px", textAlign: "center", background: C.panel,
+          borderRadius: "14px", border: `1px solid ${C.border}` }}>
+          <Icon name="bell-off" size={36} color={C.textDim} style={{ marginBottom: "12px" }} />
+          <div style={{ fontSize: "14px", color: C.textMuted }}>Belum ada pesanan masuk</div>
+          <div style={{ fontSize: "12px", color: C.textDim, marginTop: "6px" }}>
+            Pesanan dari customer view akan muncul di sini secara real-time
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: "14px" }}>
+          {orders.slice().reverse().map(order => {
+            const total = order.items.reduce((a, b) => a + b.qty * b.hargaJual, 0);
+            const totalCup = order.items.reduce((a, b) => a + b.qty, 0);
+            const time = new Date(order.timestamp);
+            const timeStr = time.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+            return (
+              <div key={order.id} className="pop" style={{
+                background: C.panel, border: `1px solid ${C.warn}55`,
+                borderLeft: `3px solid ${C.warn}`, borderRadius: "12px", overflow: "hidden",
+              }}>
+                <div style={{ padding: "14px 16px", borderBottom: `1px solid ${C.border}`,
+                  display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <div className="serif" style={{ fontSize: "18px", color: C.cream }}>{order.customerName}</div>
+                    <div className="mono" style={{ fontSize: "11px", color: C.textMuted, marginTop: "2px" }}>
+                      #{order.id.slice(-6)} · {timeStr}
+                    </div>
+                  </div>
+                  <div style={{ background: C.warn + "22", color: C.warn, padding: "4px 10px",
+                    borderRadius: "10px", fontSize: "10px", fontWeight: 700, letterSpacing: "0.1em" }}>
+                    PENDING
+                  </div>
+                </div>
+                <div style={{ padding: "12px 16px" }}>
+                  {order.items.map((item, i) => (
+                    <div key={i} style={{ display: "flex", justifyContent: "space-between",
+                      padding: "6px 0", borderBottom: i < order.items.length - 1 ? `1px solid ${C.bgSoft}` : "none",
+                      fontSize: "13px" }}>
+                      <div>
+                        <span style={{ color: C.cream }}>{item.menu}</span>
+                        <span className="mono" style={{ color: C.textMuted, marginLeft: "8px", fontSize: "11px" }}>
+                          {item.size}ml × {item.qty}
+                        </span>
+                      </div>
+                      <span className="mono" style={{ color: C.accent }}>{rp(item.qty * item.hargaJual)}</span>
+                    </div>
+                  ))}
+                  {order.note && (
+                    <div style={{ marginTop: "10px", padding: "8px 10px", background: C.bgSoft,
+                      borderRadius: "6px", fontSize: "12px", color: C.textMuted,
+                      borderLeft: `2px solid ${C.accent}` }}>
+                      <strong style={{ color: C.cream }}>Catatan:</strong> {order.note}
+                    </div>
+                  )}
+                </div>
+                <div style={{ padding: "12px 16px", background: C.panelLight,
+                  display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
+                  <div>
+                    <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.1em",
+                      textTransform: "uppercase" }}>{totalCup} cup · Total</div>
+                    <div className="serif" style={{ fontSize: "20px", color: C.accent, lineHeight: 1, marginTop: "2px" }}>
+                      {rp(total)}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <button onClick={() => onReject(order.id)} style={{
+                      ...btnSecondary, color: C.danger, borderColor: C.danger + "55", padding: "8px 12px",
+                    }}><Icon name="x" size={14} /></button>
+                    <button onClick={() => onConfirm(order.id)} style={{
+                      ...btnPrimary, padding: "8px 14px",
+                    }}><Icon name="check" size={14} /> Konfirmasi</button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============ ADMIN: PUBLISH & SHARE (in Settings) ============
+function PublishSection() {
+  const [notifPerm, setNotifPerm] = useState(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
+  const [copied, setCopied] = useState(false);
+  const [customUrl, setCustomUrl] = useState("");
+
+  const detectedUrl = typeof window !== "undefined" ? window.location.href.replace(/#.*$/, "") : "";
+  const isLocalFile = detectedUrl.startsWith("file://");
+  const isHttps = detectedUrl.startsWith("https://");
+  // Customer can use the same URL — both modes live in same file
+  const shareUrl = customUrl.trim() || detectedUrl;
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(shareUrl)}&bgcolor=2a1c12&color=f5e8d0&qzone=2`;
+
+  const requestNotif = async () => {
+    if (typeof Notification === "undefined") {
+      alert("Browser ini tidak support Web Notifications API"); return;
+    }
+    if (!isHttps && detectedUrl.indexOf("localhost") === -1) {
+      alert("Notifikasi browser hanya bekerja di HTTPS atau localhost.\n\nHost file ini di Netlify/Vercel/GitHub Pages dulu (lihat PUBLISH_GUIDE.md)."); return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
+      if (perm === "granted") {
+        new Notification("✓ Notifikasi aktif", { body: "Anda akan dapat notifikasi saat ada pesanan baru" });
+      }
+    } catch (e) { alert("Gagal: " + e.message); }
+  };
+
+  const copyUrl = async () => {
+    try { await navigator.clipboard.writeText(shareUrl); setCopied(true); setTimeout(() => setCopied(false), 1500); }
+    catch (e) {}
+  };
+  const openCustomer = () => window.open(shareUrl, "_blank");
+
+  return (
+    <Panel title="📡 Publish & Share">
+      {isLocalFile ? (
+        <div style={{ padding: "16px", background: C.warn + "11", border: `1px solid ${C.warn}55`,
+          borderRadius: "10px", fontSize: "13px", color: C.cream, lineHeight: 1.7 }}>
+          <strong style={{ color: C.warn }}>⚠️ File dibuka secara lokal (file://)</strong>
+          <p style={{ marginTop: "8px", color: C.textMuted }}>
+            File seperti ini <strong>tidak bisa dibagikan ke customer / device lain</strong> karena hanya bisa diakses di komputer Anda.
+            Untuk publish, host dulu file ini ke hosting publik:
+          </p>
+          <ol style={{ marginTop: "10px", paddingLeft: "20px", color: C.textMuted, lineHeight: 1.8 }}>
+            <li>Buka <a href="https://app.netlify.com/drop" target="_blank" rel="noopener" style={{ color: C.accent }}>app.netlify.com/drop</a> (gratis, no signup)</li>
+            <li>Drag file <code style={{ color: C.accent }}>north_pos_v3.html</code> ke halaman</li>
+            <li>Dapat URL stabil seperti <code style={{ color: C.accent }}>https://random-name.netlify.app</code></li>
+            <li>Buka file dari URL tersebut → fitur ini akan aktif</li>
+          </ol>
+          <p style={{ marginTop: "10px", color: C.textMuted, fontSize: "12px" }}>
+            Detail lengkap lihat file <code style={{ color: C.accent }}>PUBLISH_GUIDE.md</code>
+          </p>
+        </div>
+      ) : (
+        <div>
+          {/* URL row */}
+          <div style={{ fontSize: "11px", color: C.textMuted, letterSpacing: "0.1em",
+            textTransform: "uppercase", marginBottom: "6px", fontWeight: 600 }}>URL App</div>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "16px", flexWrap: "wrap" }}>
+            <input value={shareUrl} readOnly style={{ ...inputStyle, flex: 1, minWidth: "240px",
+              fontFamily: "Geist Mono, monospace", fontSize: "12px" }} />
+            <button onClick={copyUrl} style={btnSecondary}>
+              <Icon name={copied ? "check" : "copy"} size={13} /> {copied ? "Copied" : "Copy"}
+            </button>
+            <button onClick={openCustomer} style={btnSecondary}>
+              <Icon name="external-link" size={13} /> Open
+            </button>
+          </div>
+
+          {/* Custom URL override */}
+          <details style={{ marginBottom: "16px" }}>
+            <summary style={{ cursor: "pointer", fontSize: "12px", color: C.textMuted,
+              padding: "6px 0" }}>Pakai URL berbeda untuk QR? (misal: custom domain)</summary>
+            <input value={customUrl} onChange={e => setCustomUrl(e.target.value)}
+              placeholder="https://kafe-anda.com" style={{ ...inputStyle, marginTop: "8px" }} />
+          </details>
+
+          {/* QR + Notification grid */}
+          <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "20px", alignItems: "start" }}>
+            <div style={{ textAlign: "center" }}>
+              <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.15em",
+                textTransform: "uppercase", marginBottom: "8px", fontWeight: 600 }}>QR untuk Customer</div>
+              <div style={{ background: C.panelLight, padding: "8px", borderRadius: "10px",
+                border: `1px solid ${C.border}`, display: "inline-block" }}>
+                <img src={qrUrl} alt="QR Code" width="200" height="200"
+                  style={{ display: "block", borderRadius: "4px" }} />
+              </div>
+              <div style={{ fontSize: "10px", color: C.textDim, marginTop: "8px" }}>
+                Print → letakkan di meja
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: "13px", color: C.textMuted, lineHeight: 1.7, marginBottom: "16px" }}>
+                <strong style={{ color: C.cream }}>Cara share ke customer:</strong>
+                <ul style={{ marginTop: "6px", paddingLeft: "20px" }}>
+                  <li>Print QR → display di meja / counter</li>
+                  <li>Send link via WhatsApp / Instagram bio</li>
+                  <li>Customer buka URL → otomatis lihat menu</li>
+                </ul>
+              </div>
+
+              <div style={{ padding: "12px 14px", background: C.bgSoft, borderRadius: "10px",
+                border: `1px solid ${C.border}`, marginBottom: "12px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
+                  <span style={{ width: "8px", height: "8px", borderRadius: "50%",
+                    background: notifPerm === "granted" ? C.ok : notifPerm === "denied" ? C.danger : C.warn }} />
+                  <strong style={{ color: C.cream, fontSize: "13px" }}>
+                    Notifikasi Browser: {
+                      notifPerm === "granted" ? "AKTIF" :
+                      notifPerm === "denied" ? "DITOLAK" :
+                      notifPerm === "unsupported" ? "TIDAK SUPPORT" : "BELUM AKTIF"
+                    }
+                  </strong>
+                </div>
+                <p style={{ fontSize: "12px", color: C.textMuted, marginBottom: "10px", lineHeight: 1.5 }}>
+                  Aktifkan untuk dapat notifikasi popup saat ada pesanan baru, meskipun tab tidak aktif.
+                </p>
+                {notifPerm !== "granted" && notifPerm !== "unsupported" && (
+                  <button onClick={requestNotif} style={btnPrimary}>
+                    <Icon name="bell" size={13} /> Aktifkan Notifikasi
+                  </button>
+                )}
+                {notifPerm === "denied" && (
+                  <div style={{ fontSize: "11px", color: C.warn, marginTop: "8px" }}>
+                    Anda menolak permission. Buka site settings di browser → allow notifications.
+                  </div>
+                )}
+              </div>
+
+              {!isHttps && detectedUrl.indexOf("localhost") === -1 && (
+                <div style={{ padding: "10px 12px", background: C.warn + "11",
+                  border: `1px solid ${C.warn}55`, borderRadius: "8px", fontSize: "12px", color: C.warn }}>
+                  ⚠️ URL ini bukan HTTPS — beberapa fitur (notifikasi, clipboard) terbatas. Hosting publik (Netlify/Vercel) otomatis pakai HTTPS.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+// ============ ADMIN: SETTINGS TAB ============
+function SettingsTab({ cafeName, adminPin, onChangePin, onChangeCafeName,
+                       onResetToSeed, onClearAll, onRestockAll,
+                       onOpenWizard, onClearFirebaseConfig }) {
+  const [newName, setNewName] = useState(cafeName);
+  const [newPin, setNewPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+  const [pinMsg, setPinMsg] = useState(null);
+
+  const saveName = () => {
+    if (newName.trim()) onChangeCafeName(newName.trim());
+  };
+  const savePin = () => {
+    if (newPin.length < 4) { setPinMsg({ type: "error", msg: "PIN minimal 4 digit" }); return; }
+    if (newPin !== confirmPin) { setPinMsg({ type: "error", msg: "Konfirmasi PIN tidak cocok" }); return; }
+    onChangePin(newPin);
+    setNewPin(""); setConfirmPin("");
+    setPinMsg({ type: "ok", msg: "✓ PIN berhasil diubah" });
+    setTimeout(() => setPinMsg(null), 3000);
+  };
+
+  return (
+    <div className="fade-in">
+      <PageTitle title="Settings" subtitle="Konfigurasi cafe, PIN admin, dan sistem" />
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px" }}>
+        <Panel title="Nama Cafe">
+          <div style={{ fontSize: "12px", color: C.textMuted, marginBottom: "10px" }}>
+            Nama yang ditampilkan ke customer
+          </div>
+          <input value={newName} onChange={e => setNewName(e.target.value)} style={inputStyle} />
+          <button onClick={saveName} style={{ ...btnPrimary, marginTop: "12px" }}>
+            <Icon name="save" size={13} /> Simpan
+          </button>
+        </Panel>
+
+        <Panel title="Admin PIN">
+          <div style={{ fontSize: "12px", color: C.textMuted, marginBottom: "10px" }}>
+            PIN saat ini: <code className="mono" style={{ color: C.accent }}>{adminPin}</code>
+            <br/>PIN diperlukan untuk akses admin dari customer view
+          </div>
+          <input type="password" placeholder="PIN baru (min 4 digit)" value={newPin}
+            onChange={e => setNewPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            style={{ ...inputStyle, marginBottom: "8px" }} className="mono" />
+          <input type="password" placeholder="Konfirmasi PIN baru" value={confirmPin}
+            onChange={e => setConfirmPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            style={inputStyle} className="mono" />
+          <button onClick={savePin} style={{ ...btnPrimary, marginTop: "12px" }}>
+            <Icon name="lock" size={13} /> Ubah PIN
+          </button>
+          {pinMsg && (
+            <div style={{ marginTop: "10px", padding: "8px 12px", borderRadius: "6px",
+              fontSize: "12px",
+              background: pinMsg.type === "error" ? C.danger + "22" : C.ok + "22",
+              color: pinMsg.type === "error" ? C.danger : C.ok,
+              border: `1px solid ${pinMsg.type === "error" ? C.danger : C.ok}55`,
+            }}>{pinMsg.msg}</div>
+          )}
+        </Panel>
+      </div>
+
+      <div style={{ marginTop: "20px" }}>
+        <Panel title="🔄 Real-time Sync Status">
+          <div style={{ fontSize: "13px", color: C.textMuted, lineHeight: 1.7 }}>
+            {/* Cross-tab status */}
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
+              <span style={{ width: "8px", height: "8px", borderRadius: "50%",
+                background: window.BroadcastChannel ? C.ok : C.warn }} className="pulse-dot" />
+              <strong style={{ color: C.cream }}>
+                Cross-tab (same device): {window.BroadcastChannel ? "ACTIVE" : "limited"}
+              </strong>
+            </div>
+            {/* Firebase status */}
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "16px" }}>
+              <span style={{ width: "8px", height: "8px", borderRadius: "50%",
+                background: USE_FIREBASE ? (firebaseError ? C.danger : C.ok) : C.textDim }}
+                className={USE_FIREBASE && !firebaseError ? "pulse-dot" : ""} />
+              <strong style={{ color: C.cream }}>
+                Cross-device (Firebase): {!USE_FIREBASE ? "NOT CONFIGURED" : firebaseError ? "ERROR" : "ACTIVE"}
+              </strong>
+            </div>
+
+            {!USE_FIREBASE && (
+              <div style={{ padding: "12px 14px", background: C.bgSoft, borderRadius: "8px",
+                border: `1px solid ${C.border}`, marginBottom: "10px" }}>
+                <strong style={{ color: C.cream }}>Firebase belum dikonfigurasi.</strong>
+                <p style={{ marginTop: "6px", marginBottom: "10px" }}>
+                  Saat ini data hanya tersimpan di browser device ini (localStorage).
+                  Untuk sync antar device (laptop kasir + tablet pelanggan + HP owner), setup Firebase dulu.
+                </p>
+                <button onClick={onOpenWizard} style={btnPrimary}>
+                  <Icon name="zap" size={13} /> Buka Setup Wizard
+                </button>
+              </div>
+            )}
+
+            {USE_FIREBASE && firebaseError && (
+              <div style={{ padding: "12px 14px", background: C.danger + "22", borderRadius: "8px",
+                border: `1px solid ${C.danger}55`, marginBottom: "10px", color: C.danger }}>
+                <strong>Firebase error:</strong> {firebaseError}
+                <p style={{ marginTop: "6px", color: C.textMuted, marginBottom: "10px" }}>
+                  Cek apakah <code>databaseURL</code> benar dan rules Realtime Database mengizinkan read/write.
+                </p>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  <button onClick={onOpenWizard} style={btnSecondary}>
+                    <Icon name="edit" size={12} /> Edit Config
+                  </button>
+                  <button onClick={onClearFirebaseConfig} style={{ ...btnSecondary, color: C.danger, borderColor: C.danger + "55" }}>
+                    <Icon name="x" size={12} /> Hapus Config
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {USE_FIREBASE && !firebaseError && (
+              <div style={{ padding: "12px 14px", background: C.ok + "11", borderRadius: "8px",
+                border: `1px solid ${C.ok}55`, marginBottom: "10px" }}>
+                <strong style={{ color: C.ok }}>✓ Firebase aktif — sync cross-device berjalan</strong>
+                <p style={{ marginTop: "6px", marginBottom: "10px" }}>
+                  Project: <code className="mono" style={{ color: C.accent }}>{FIREBASE_CONFIG.projectId}</code><br/>
+                  Database: <code className="mono" style={{ color: C.accent, fontSize: "11px" }}>{FIREBASE_CONFIG.databaseURL}</code><br/>
+                  Buka file ini di device lain (HP, tablet, laptop kasir) — data otomatis ter-sync.
+                </p>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  <button onClick={onOpenWizard} style={btnSecondary}>
+                    <Icon name="edit" size={12} /> Edit Config
+                  </button>
+                  <button onClick={onClearFirebaseConfig} style={{ ...btnSecondary, color: C.danger, borderColor: C.danger + "55" }}>
+                    <Icon name="x" size={12} /> Hapus Config
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <p style={{ marginBottom: "8px" }}>
+              <strong style={{ color: C.cream }}>Data lokal:</strong> localStorage browser sebagai cache offline (sync ke Firebase saat online).
+            </p>
+            <p>
+              <strong style={{ color: C.cream }}>Backup permanen:</strong> tab Data → Download Excel (rutin, misalnya tiap malam).
+            </p>
+          </div>
+        </Panel>
+      </div>
+
+      <div style={{ marginTop: "20px" }}>
+        <PublishSection />
+      </div>
+
+      <div style={{ marginTop: "20px" }}>
+        <Panel title="📦 Data Management">
+          <div style={{ fontSize: "13px", color: C.textMuted, lineHeight: 1.7, marginBottom: "14px" }}>
+            <strong style={{ color: C.cream }}>Data yang sudah pre-loaded di file ini:</strong> 41 sales historis (5–12 Mei 2026, total Rp 2.082.500 / 127 cup),
+            18 master stock dengan stok awal asli, 15 menu+resep, dan 2 extra menu (North Oat Rp 25.000 dan Matcha 1 Liter Rp 80.000 — sesuaikan harganya di tab Menu kalau perlu).
+            <br/><br/>
+            <strong style={{ color: C.cream }}>⚠️ Catatan:</strong> Aksi reset/clear sekarang sync ke semua device via Firebase. Pastikan ini yang Anda inginkan sebelum klik.
+          </div>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <button onClick={onRestockAll} style={btnPrimary}>
+              <Icon name="package-plus" size={13} /> Restock Stok ke Default
+            </button>
+            <button onClick={onResetToSeed} style={btnSecondary}>
+              <Icon name="rotate-ccw" size={13} /> Reset ke Data Contoh
+            </button>
+            <button onClick={onClearAll} style={{ ...btnSecondary, color: C.danger, borderColor: C.danger + "55" }}>
+              <Icon name="trash-2" size={13} /> Hapus Semua, Mulai Kosong
+            </button>
+          </div>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+// ============ EXISTING ADMIN TABS (POS, Dashboard, Stock, Menu, Data) ============
+function POSTab({ menus, onAddSale, sales, onRemoveSale }) {
+  const [cart, setCart] = useState([]);
+  const [date, setDate] = useState(today());
+  const [filter, setFilter] = useState("All");
+  const [search, setSearch] = useState("");
+  const categories = ["All", ...new Set(menus.map(m => m.kategori))];
+  const filtered = menus.filter(m => (filter === "All" || m.kategori === filter) &&
+    (!search || m.menu.toLowerCase().includes(search.toLowerCase())));
+
+  const addToCart = (menu) => setCart(prev => {
+    const ex = prev.find(c => c.menu === menu.menu);
+    if (ex) return prev.map(c => c.menu === menu.menu ? { ...c, qty: c.qty + 1 } : c);
+    return [...prev, { menu: menu.menu, size: parseInt(menu.size), hargaJual: menu.hargaJual, qty: 1 }];
+  });
+  const updateQty = (m, d) => setCart(p => p.map(c => c.menu === m ? { ...c, qty: Math.max(0, c.qty + d) } : c).filter(c => c.qty > 0));
+  const submitCart = () => { cart.forEach(item => onAddSale({ tanggal: date, menu: item.menu, size: item.size, qty: item.qty })); setCart([]); };
+  const cartTotal = cart.reduce((a, b) => a + b.qty * b.hargaJual, 0);
+  const recent = [...sales].slice(-10).reverse();
+
+  return (
+    <div className="fade-in" style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: "20px" }}>
+      <div>
+        <PageTitle title="Catat Penjualan" subtitle="Tap menu untuk tambah ke keranjang" />
+        <div style={{ display: "flex", gap: "10px", marginBottom: "14px", flexWrap: "wrap" }}>
+          <input placeholder="Cari menu..." value={search} onChange={e => setSearch(e.target.value)} style={{ ...inputStyle, flex: 1, minWidth: "200px" }} />
+          <select value={filter} onChange={e => setFilter(e.target.value)} style={{ ...inputStyle, width: "auto" }}>
+            {categories.map(c => <option key={c}>{c}</option>)}
+          </select>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: "10px" }}>
+          {filtered.map(menu => (
+            <button key={menu.menu} onClick={() => addToCart(menu)} style={{
+              background: C.panel, border: `1px solid ${C.border}`, borderRadius: "10px",
+              padding: "14px", textAlign: "left", color: C.text, transition: "all 0.15s" }}
+              onMouseEnter={e => { e.currentTarget.style.background = C.panelLight; e.currentTarget.style.borderColor = C.borderLight; }}
+              onMouseLeave={e => { e.currentTarget.style.background = C.panel; e.currentTarget.style.borderColor = C.border; }}>
+              <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.1em",
+                textTransform: "uppercase", marginBottom: "6px" }}>{menu.kategori} · {menu.size}</div>
+              <div className="serif" style={{ fontSize: "17px", color: C.cream, lineHeight: 1.2, marginBottom: "8px" }}>{menu.menu}</div>
+              <div className="mono" style={{ fontSize: "14px", color: C.accent }}>{rp(menu.hargaJual)}</div>
+            </button>
+          ))}
+        </div>
+        {recent.length > 0 && (
+          <div style={{ marginTop: "32px" }}>
+            <SectionTitle title="Transaksi Terakhir" />
+            <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+              {recent.map((s, i) => {
+                const realIdx = sales.length - 1 - i;
+                return (
+                  <div key={realIdx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between",
+                    padding: "9px 12px", background: C.panel, borderRadius: "7px", border: `1px solid ${C.border}` }}>
+                    <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
+                      <span className="mono" style={{ fontSize: "11px", color: C.textMuted }}>{s.tanggal}</span>
+                      <span style={{ color: C.cream }}>{s.menu}</span>
+                      <span style={{ fontSize: "11px", color: C.textMuted }}>{s.size}ml × {s.qty}</span>
+                    </div>
+                    <button onClick={() => onRemoveSale(realIdx)} style={{ background: "transparent", border: "none", color: C.textDim, padding: "4px" }}>
+                      <Icon name="x" size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+      <div style={{ position: "sticky", top: "20px", height: "fit-content" }}>
+        <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: "12px", overflow: "hidden" }}>
+          <div style={{ padding: "16px 18px", borderBottom: `1px solid ${C.border}` }}>
+            <div className="serif" style={{ fontSize: "20px", color: C.cream }}>Keranjang</div>
+          </div>
+          <div style={{ padding: "12px 18px", borderBottom: `1px solid ${C.border}` }}>
+            <input type="date" value={date} onChange={e => setDate(e.target.value)} style={inputStyle} />
+          </div>
+          {cart.length === 0 ? (
+            <div style={{ padding: "32px 18px", textAlign: "center", color: C.textMuted, fontSize: "13px" }}>Kosong</div>
+          ) : (
+            <div style={{ maxHeight: "300px", overflowY: "auto" }}>
+              {cart.map(item => (
+                <div key={item.menu} style={{ padding: "10px 18px", borderBottom: `1px solid ${C.border}` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px" }}>
+                    <div style={{ color: C.cream, fontSize: "13px" }}>{item.menu}</div>
+                    <div className="mono" style={{ fontSize: "12px", color: C.accent }}>{rp(item.qty * item.hargaJual)}</div>
+                  </div>
+                  <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                    <button onClick={() => updateQty(item.menu, -1)} style={qtyBtnStyle}><Icon name="minus" size={11} /></button>
+                    <span className="mono" style={{ minWidth: "24px", textAlign: "center", color: C.cream }}>{item.qty}</span>
+                    <button onClick={() => updateQty(item.menu, 1)} style={qtyBtnStyle}><Icon name="plus" size={11} /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ padding: "16px 18px", background: C.panelLight }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px" }}>
+              <span style={{ color: C.textMuted, fontSize: "12px" }}>Total</span>
+              <span className="serif" style={{ fontSize: "22px", color: C.accent }}>{rp(cartTotal)}</span>
+            </div>
+            <button onClick={submitCart} disabled={cart.length === 0} style={{
+              width: "100%", padding: "12px", borderRadius: "8px",
+              background: cart.length === 0 ? C.border : `linear-gradient(135deg, ${C.espresso}, ${C.accent})`,
+              color: cart.length === 0 ? C.textDim : C.bg,
+              border: "none", fontSize: "13px", fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase" }}>
+              Catat
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DashboardTab({ totals, menuSummary, salesByDate, liveStock }) {
+  const topMenus = [...menuSummary].sort((a, b) => b.profit - a.profit).slice(0, 5);
+  const stockAlerts = liveStock.filter(s => s.status !== "AMAN").sort((a, b) => a.ratio - b.ratio);
+  return (
+    <div className="fade-in">
+      <PageTitle title="Dashboard" subtitle="Ringkasan performa real-time" />
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "10px", marginBottom: "28px" }}>
+        <KPI label="Pendapatan" value={rp(totals.pendapatan)} accent={C.accent} />
+        <KPI label="HPP" value={rp(totals.hpp)} />
+        <KPI label="Profit" value={rp(totals.profit)} accent={C.ok} sub={`${fmtPct(totals.margin)} margin`} />
+        <KPI label="Cup Terjual" value={fmtNum(totals.totalCup)} sub={`avg ${rp(totals.avgTicket)}`} />
+        <KPI label="Hari Aktif" value={fmtNum(totals.hariAktif)} sub={totals.hariAktif > 0 ? `${rp(totals.pendapatan / totals.hariAktif)}/hari` : ""} />
+        <KPI label="Nilai Stok" value={rp(totals.nilaiStok)} />
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: "16px", marginBottom: "28px" }}>
+        <Panel title="Top 5 Menu by Profit">
+          <table style={tableStyle}>
+            <thead><tr>
+              <th style={thStyle}>#</th><th style={thStyle}>Menu</th>
+              <th style={{...thStyle, textAlign: "right"}}>Cup</th>
+              <th style={{...thStyle, textAlign: "right"}}>Pendapatan</th>
+              <th style={{...thStyle, textAlign: "right"}}>Profit</th>
+              <th style={{...thStyle, textAlign: "right"}}>Margin</th>
+            </tr></thead>
+            <tbody>
+              {topMenus.map((m, i) => (
+                <tr key={m.menu}>
+                  <td style={{...tdStyle, color: C.textDim, width: "30px"}}>{i + 1}</td>
+                  <td style={{...tdStyle, color: C.cream, fontWeight: 500}}>{m.menu}</td>
+                  <td style={{...tdStyle, textAlign: "right"}} className="mono">{fmtNum(m.qty)}</td>
+                  <td style={{...tdStyle, textAlign: "right"}} className="mono">{rp(m.pendapatan)}</td>
+                  <td style={{...tdStyle, textAlign: "right", color: C.ok}} className="mono">{rp(m.profit)}</td>
+                  <td style={{...tdStyle, textAlign: "right"}} className="mono">{fmtPct(m.pendapatan > 0 ? m.profit / m.pendapatan : 0)}</td>
+                </tr>
+              ))}
+              {topMenus.length === 0 && <tr><td colSpan={6} style={{...tdStyle, textAlign: "center", color: C.textMuted}}>Belum ada penjualan</td></tr>}
+            </tbody>
+          </table>
+        </Panel>
+        <Panel title="Stok Bermasalah" badge={stockAlerts.length > 0 ? stockAlerts.length : null}>
+          {stockAlerts.length === 0 ? (
+            <div style={{ padding: "24px", textAlign: "center", color: C.ok, fontSize: "13px" }}>Semua stok aman ✓</div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              {stockAlerts.slice(0, 8).map(s => (
+                <div key={s.nama} style={{ padding: "9px 11px", background: C.bgSoft, borderRadius: "7px",
+                  borderLeft: `3px solid ${statusColor(s.status)}`,
+                  display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <div style={{ color: C.cream, fontSize: "12px", fontWeight: 500 }}>{s.nama}</div>
+                    <div className="mono" style={{ fontSize: "10px", color: C.textMuted, marginTop: "1px" }}>
+                      {fmtNum(s.sisa)}/{fmtNum(s.stokAwal)} {s.satuan}
+                    </div>
+                  </div>
+                  <StatusBadge status={s.status} />
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+      <Panel title="Penjualan Harian">
+        <table style={tableStyle}>
+          <thead><tr>
+            <th style={thStyle}>Tanggal</th>
+            <th style={{...thStyle, textAlign: "right"}}>Cup</th>
+            <th style={{...thStyle, textAlign: "right"}}>Pendapatan</th>
+            <th style={{...thStyle, textAlign: "right"}}>HPP</th>
+            <th style={{...thStyle, textAlign: "right"}}>Profit</th>
+            <th style={{...thStyle, textAlign: "right"}}>Margin</th>
+          </tr></thead>
+          <tbody>
+            {salesByDate.map(d => (
+              <tr key={d.tanggal}>
+                <td style={tdStyle} className="mono">{d.tanggal}</td>
+                <td style={{...tdStyle, textAlign: "right"}} className="mono">{fmtNum(d.cup)}</td>
+                <td style={{...tdStyle, textAlign: "right"}} className="mono">{rp(d.pendapatan)}</td>
+                <td style={{...tdStyle, textAlign: "right", color: C.textMuted}} className="mono">{rp(d.hpp)}</td>
+                <td style={{...tdStyle, textAlign: "right", color: C.ok}} className="mono">{rp(d.profit)}</td>
+                <td style={{...tdStyle, textAlign: "right"}} className="mono">{fmtPct(d.margin)}</td>
+              </tr>
+            ))}
+            {salesByDate.length === 0 && <tr><td colSpan={6} style={{...tdStyle, textAlign: "center", color: C.textMuted}}>Belum ada penjualan</td></tr>}
+          </tbody>
+        </table>
+      </Panel>
+    </div>
+  );
+}
+
+function StockTab({ stock, onUpdate, onGoRestock }) {
+  const grouped = {};
+  stock.forEach(s => { if (!grouped[s.kategori]) grouped[s.kategori] = []; grouped[s.kategori].push(s); });
+  const criticalItems = stock.filter(s => s.status === "HABIS" || s.status === "KRITIS");
+  return (
+    <div className="fade-in">
+      <PageTitle title="Master Stok" subtitle="Pemakaian dihitung otomatis dari penjualan · Restock via tab Restock" />
+
+      {/* STOCK ALERT BANNER */}
+      {criticalItems.length > 0 && (
+        <div className="pop" style={{ background: C.danger + "22", border: `2px solid ${C.danger}`,
+          borderRadius: "12px", padding: "16px 18px", marginBottom: "20px",
+          display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <div style={{ fontSize: "28px" }}>⚠️</div>
+            <div>
+              <div style={{ fontWeight: 700, color: C.danger, fontSize: "14px", marginBottom: "2px" }}>
+                {criticalItems.length} bahan butuh perhatian!
+              </div>
+              <div style={{ fontSize: "12px", color: C.textMuted }}>
+                {criticalItems.slice(0, 5).map(s => s.nama).join(", ")}
+                {criticalItems.length > 5 ? ` + ${criticalItems.length - 5} lainnya` : ""}
+              </div>
+            </div>
+          </div>
+          {onGoRestock && (
+            <button onClick={onGoRestock} style={{ ...btnPrimary, padding: "10px 16px", fontSize: "13px" }}>
+              <Icon name="plus-circle" size={14} /> Catat Restock
+            </button>
+          )}
+        </div>
+      )}
+
+      {Object.entries(grouped).map(([kat, items]) => (
+        <div key={kat} style={{ marginBottom: "24px" }}>
+          <SectionTitle title={kat} />
+          <Panel>
+            <table style={tableStyle}>
+              <thead><tr>
+                <th style={thStyle}>Bahan</th>
+                <th style={{...thStyle, textAlign: "right"}}>Harga/Unit</th>
+                <th style={{...thStyle, textAlign: "right"}}>Stok Awal</th>
+                <th style={{...thStyle, textAlign: "right"}}>Barang Masuk</th>
+                <th style={{...thStyle, textAlign: "right"}}>Tersedia</th>
+                <th style={{...thStyle, textAlign: "right"}}>Pemakaian</th>
+                <th style={{...thStyle, textAlign: "right"}}>Sisa</th>
+                <th style={{...thStyle, textAlign: "center"}}>Status</th>
+                <th style={{...thStyle, textAlign: "right"}}>Nilai Sisa</th>
+              </tr></thead>
+              <tbody>
+                {items.map(s => (
+                  <tr key={s.nama}>
+                    <td style={{...tdStyle, color: C.cream, fontWeight: 500}}>{s.nama}
+                      <span style={{color: C.textDim, marginLeft: "6px", fontWeight: 400, fontSize: "11px"}}>{s.satuan}</span>
+                    </td>
+                    <td style={{...tdStyle, textAlign: "right", color: C.textMuted}} className="mono">{rp(s.hargaPerUnit)}</td>
+                    <td style={{...tdStyle, textAlign: "right"}}>
+                      <EditableNum value={s.stokAwal} onChange={v => onUpdate(s.nama, v)} />
+                    </td>
+                    <td style={{...tdStyle, textAlign: "right", color: s.masuk > 0 ? C.ok : C.textDim}} className="mono">
+                      {s.masuk > 0 ? "+" + fmtNum(s.masuk) : "—"}
+                    </td>
+                    <td style={{...tdStyle, textAlign: "right", color: C.accent}} className="mono">{fmtNum(s.tersedia)}</td>
+                    <td style={{...tdStyle, textAlign: "right", color: C.warn}} className="mono">{fmtNum(s.pemakaian)}</td>
+                    <td style={{...tdStyle, textAlign: "right", color: s.sisa < 0 ? C.danger : C.cream}} className="mono">{fmtNum(s.sisa)}</td>
+                    <td style={{...tdStyle, textAlign: "center"}}><StatusBadge status={s.status} /></td>
+                    <td style={{...tdStyle, textAlign: "right"}} className="mono">{rp(s.nilaiStok)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Panel>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============ RESTOCK TAB ============
+// Mirror of xlsx RESTOCK sheet — log barang masuk, auto-sync to MASTER STOCK
+function RestockTab({ restocks, stock, onAdd, onRemove }) {
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ tanggal: today(), nama: "", qty: "", catatan: "" });
+
+  const submit = () => {
+    if (!form.nama || !form.qty || Number(form.qty) <= 0) return;
+    onAdd(form);
+    setForm({ tanggal: today(), nama: "", qty: "", catatan: "" });
+    setAdding(false);
+  };
+
+  // Sort by date desc, then by insertion order (id timestamp)
+  const sorted = [...restocks].sort((a, b) => {
+    if (a.tanggal !== b.tanggal) return b.tanggal.localeCompare(a.tanggal);
+    return (b.id || "").localeCompare(a.id || "");
+  });
+
+  // Total qty per item (for quick reference)
+  const totalByItem = {};
+  restocks.forEach(r => { totalByItem[r.nama] = (totalByItem[r.nama] || 0) + Number(r.qty || 0); });
+
+  // Total cost
+  const totalCost = restocks.reduce((sum, r) => {
+    const item = stock.find(s => s.nama === r.nama);
+    return sum + (item ? Number(r.qty) * item.hargaPerUnit : 0);
+  }, 0);
+
+  return (
+    <div className="fade-in">
+      <PageTitle title="📦 Log Restock / Barang Masuk"
+        subtitle="Catat tiap kali barang baru masuk · auto-update ke Stok" />
+
+      {/* Quick add form */}
+      <Panel title="Catat Restock Baru" actions={
+        !adding && <button onClick={() => setAdding(true)} style={btnPrimary}>
+          <Icon name="plus" size={13} /> Tambah Restock
+        </button>
+      }>
+        {adding ? (
+          <div style={{ padding: "14px", background: C.bgSoft, borderRadius: "10px",
+            display: "grid", gridTemplateColumns: "150px 2fr 120px 2fr auto auto", gap: "10px", alignItems: "center" }}>
+            <input type="date" value={form.tanggal}
+              onChange={e => setForm({ ...form, tanggal: e.target.value })} style={inputStyle} />
+            <select value={form.nama} onChange={e => setForm({ ...form, nama: e.target.value })} style={inputStyle}>
+              <option value="">-- Pilih bahan --</option>
+              {stock.map(s => (
+                <option key={s.nama} value={s.nama}>
+                  {s.nama} ({s.satuan}) {s.status === "HABIS" ? "🔴 HABIS" : s.status === "KRITIS" ? "🟠 KRITIS" : s.status === "RENDAH" ? "🟡 RENDAH" : ""}
+                </option>
+              ))}
+            </select>
+            <input placeholder="Qty masuk" type="number" value={form.qty}
+              onChange={e => setForm({ ...form, qty: e.target.value })} style={inputStyle} className="mono" />
+            <input placeholder="Catatan (opsional)" value={form.catatan}
+              onChange={e => setForm({ ...form, catatan: e.target.value })} style={inputStyle} />
+            <button onClick={submit} style={btnPrimary} disabled={!form.nama || !form.qty}>Simpan</button>
+            <button onClick={() => { setAdding(false); setForm({ tanggal: today(), nama: "", qty: "", catatan: "" }); }} style={btnSecondary}>Batal</button>
+          </div>
+        ) : (
+          <div style={{ padding: "12px 16px", color: C.textMuted, fontSize: "13px", textAlign: "center" }}>
+            Klik "Tambah Restock" untuk catat barang masuk
+          </div>
+        )}
+      </Panel>
+
+      {/* Summary stats */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+        gap: "12px", marginTop: "20px" }}>
+        <Panel>
+          <div style={{ fontSize: "11px", color: C.textMuted, textTransform: "uppercase",
+            letterSpacing: "0.1em", marginBottom: "6px" }}>Total Entri</div>
+          <div className="serif" style={{ fontSize: "28px", color: C.cream }}>{restocks.length}</div>
+        </Panel>
+        <Panel>
+          <div style={{ fontSize: "11px", color: C.textMuted, textTransform: "uppercase",
+            letterSpacing: "0.1em", marginBottom: "6px" }}>Total Nilai Restock</div>
+          <div className="serif" style={{ fontSize: "20px", color: C.cream }}>{rp(totalCost)}</div>
+        </Panel>
+        <Panel>
+          <div style={{ fontSize: "11px", color: C.textMuted, textTransform: "uppercase",
+            letterSpacing: "0.1em", marginBottom: "6px" }}>Bahan Bermasalah</div>
+          <div className="serif" style={{ fontSize: "28px",
+            color: stock.filter(s => s.status === "HABIS" || s.status === "KRITIS").length > 0 ? C.danger : C.ok }}>
+            {stock.filter(s => s.status === "HABIS" || s.status === "KRITIS").length}
+          </div>
+        </Panel>
+      </div>
+
+      {/* Restock history */}
+      <Panel title={`Riwayat Restock (${restocks.length})`} style={{ marginTop: "20px" }}>
+        {sorted.length === 0 ? (
+          <div style={{ padding: "24px", textAlign: "center", color: C.textMuted, fontSize: "13px" }}>
+            Belum ada restock. Klik "Tambah Restock" untuk catat barang masuk.
+          </div>
+        ) : (
+          <table style={tableStyle}>
+            <thead><tr>
+              <th style={thStyle}>Tanggal</th>
+              <th style={thStyle}>Nama Barang</th>
+              <th style={{...thStyle, textAlign: "right"}}>Qty Masuk</th>
+              <th style={{...thStyle, textAlign: "right"}}>Harga/Unit</th>
+              <th style={{...thStyle, textAlign: "right"}}>Total Biaya</th>
+              <th style={thStyle}>Catatan</th>
+              <th style={thStyle}></th>
+            </tr></thead>
+            <tbody>
+              {sorted.map(r => {
+                const item = stock.find(s => s.nama === r.nama);
+                const hargaUnit = item ? item.hargaPerUnit : 0;
+                const totalBiaya = Number(r.qty) * hargaUnit;
+                return (
+                  <tr key={r.id}>
+                    <td style={tdStyle} className="mono">{r.tanggal}</td>
+                    <td style={{...tdStyle, color: C.cream, fontWeight: 500}}>{r.nama}
+                      {item && <span style={{color: C.textDim, marginLeft: "6px", fontWeight: 400, fontSize: "11px"}}>
+                        {item.satuan}
+                      </span>}
+                    </td>
+                    <td style={{...tdStyle, textAlign: "right", color: C.ok}} className="mono">+{fmtNum(r.qty)}</td>
+                    <td style={{...tdStyle, textAlign: "right", color: C.textMuted}} className="mono">{rp(hargaUnit)}</td>
+                    <td style={{...tdStyle, textAlign: "right"}} className="mono">{rp(totalBiaya)}</td>
+                    <td style={{...tdStyle, color: C.textMuted, fontSize: "12px"}}>{r.catatan || "—"}</td>
+                    <td style={{...tdStyle, textAlign: "right"}}>
+                      <button onClick={() => { if (confirm("Hapus restock ini?")) onRemove(r.id); }}
+                        style={{ ...btnSecondary, padding: "4px 8px", fontSize: "11px", color: C.danger }}>
+                        <Icon name="trash-2" size={11} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function EditableNum({ value, onChange }) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(value);
+  useEffect(() => { setVal(value); }, [value]);
+  if (editing) return <input type="number" autoFocus value={val} onChange={e => setVal(parseFloat(e.target.value) || 0)}
+    onBlur={() => { onChange(val); setEditing(false); }} onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
+    style={{ ...inputStyle, width: "100px", textAlign: "right", padding: "4px 8px" }} className="mono" />;
+  return <span onClick={() => setEditing(true)} className="mono"
+    style={{ cursor: "pointer", padding: "4px 8px", borderRadius: "4px",
+      borderBottom: `1px dashed ${C.border}`, color: C.cream }}>{fmtNum(value)}</span>;
+}
+
+function MenuTab({ menus, menuHPP, menuSummary, extraMenus, onAddExtra, onRemoveExtra }) {
+  const [adding, setAdding] = useState(false);
+  const [newMenu, setNewMenu] = useState({ menu: "", size: "250ml", hargaJual: "", kategori: "Extra" });
+  const submitNew = () => {
+    if (!newMenu.menu.trim() || !newMenu.hargaJual) return;
+    onAddExtra({ ...newMenu, hargaJual: parseInt(newMenu.hargaJual) });
+    setNewMenu({ menu: "", size: "250ml", hargaJual: "", kategori: "Extra" });
+    setAdding(false);
+  };
+  return (
+    <div className="fade-in">
+      <PageTitle title="Menu & Resep" subtitle="HPP dihitung otomatis dari bahan baku" />
+      <Panel title="Daftar Menu" actions={
+        <button onClick={() => setAdding(!adding)} style={btnPrimary}><Icon name="plus" size={13} /> Tambah Extra Menu</button>
+      }>
+        {adding && (
+          <div style={{ padding: "14px", background: C.bgSoft, borderRadius: "10px", marginBottom: "14px",
+            display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr auto", gap: "8px" }}>
+            <input placeholder="Nama menu" value={newMenu.menu} onChange={e => setNewMenu({ ...newMenu, menu: e.target.value })} style={inputStyle} />
+            <input placeholder="Size" value={newMenu.size} onChange={e => setNewMenu({ ...newMenu, size: e.target.value })} style={inputStyle} />
+            <input placeholder="Harga" type="number" value={newMenu.hargaJual} onChange={e => setNewMenu({ ...newMenu, hargaJual: e.target.value })} style={inputStyle} />
+            <input placeholder="Kategori" value={newMenu.kategori} onChange={e => setNewMenu({ ...newMenu, kategori: e.target.value })} style={inputStyle} />
+            <button onClick={submitNew} style={btnPrimary}>Simpan</button>
+          </div>
+        )}
+        <table style={tableStyle}>
+          <thead><tr>
+            <th style={thStyle}>Menu</th><th style={thStyle}>Kategori</th>
+            <th style={{...thStyle, textAlign: "right"}}>Harga</th>
+            <th style={{...thStyle, textAlign: "right"}}>HPP</th>
+            <th style={{...thStyle, textAlign: "right"}}>Margin</th>
+            <th style={{...thStyle, textAlign: "right"}}>Margin %</th>
+            <th style={{...thStyle, textAlign: "right"}}>Terjual</th>
+            <th style={{...thStyle, textAlign: "right"}}>Total Profit</th>
+            <th style={thStyle}></th>
+          </tr></thead>
+          <tbody>
+            {menus.map(m => {
+              const hpp = menuHPP[m.menu] || 0;
+              const margin = m.hargaJual - hpp;
+              const marginPct = m.hargaJual > 0 ? margin / m.hargaJual : 0;
+              const summary = menuSummary.find(s => s.menu === m.menu);
+              const extraIdx = extraMenus.findIndex(e => e.menu === m.menu);
+              return (
+                <tr key={m.menu}>
+                  <td style={{...tdStyle, color: C.cream, fontWeight: 500}}>{m.menu}
+                    <span style={{ color: C.textDim, marginLeft: "8px", fontSize: "11px" }}>{m.size}</span>
+                  </td>
+                  <td style={{...tdStyle, color: C.textMuted, fontSize: "12px"}}>{m.kategori}
+                    {!m.hasRecipe && <span style={{ marginLeft: "6px", padding: "2px 6px", borderRadius: "4px",
+                      background: C.bgSoft, color: C.warn, fontSize: "10px" }}>NO HPP</span>}
+                  </td>
+                  <td style={{...tdStyle, textAlign: "right"}} className="mono">{rp(m.hargaJual)}</td>
+                  <td style={{...tdStyle, textAlign: "right", color: C.textMuted}} className="mono">{m.hasRecipe ? rp(hpp) : "—"}</td>
+                  <td style={{...tdStyle, textAlign: "right", color: m.hasRecipe ? C.ok : C.textDim}} className="mono">{m.hasRecipe ? rp(margin) : "—"}</td>
+                  <td style={{...tdStyle, textAlign: "right"}} className="mono">{m.hasRecipe ? fmtPct(marginPct) : "—"}</td>
+                  <td style={{...tdStyle, textAlign: "right"}} className="mono">{fmtNum(summary?.qty || 0)}</td>
+                  <td style={{...tdStyle, textAlign: "right", color: C.ok}} className="mono">{rp(summary?.profit || 0)}</td>
+                  <td style={tdStyle}>{extraIdx >= 0 && <button onClick={() => onRemoveExtra(extraIdx)}
+                    style={{ background: "transparent", border: "none", color: C.textDim }}><Icon name="trash-2" size={13} /></button>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </Panel>
+    </div>
+  );
+}
+
+function DataTab({ sales, liveStock, menuSummary, totals, salesByDate, onBulkImport, onReset, onExcelImport, onExcelExport }) {
+  const [endpoint, setEndpoint] = useState("sales");
+  const [copied, setCopied] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importStatus, setImportStatus] = useState(null);
+  const [excelStatus, setExcelStatus] = useState(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    if (!file.name.match(/\.(xlsx|xlsm|xls)$/i)) { setExcelStatus({ type: "error", msg: "Harus .xlsx/.xlsm/.xls" }); return; }
+    setExcelStatus({ type: "loading", msg: "Membaca..." });
+    const result = await onExcelImport(file);
+    if (result.ok) {
+      const s = result.summary;
+      setExcelStatus({ type: "ok", msg: `✓ Sheets: ${s.sheets.join(", ")} · ${s.sales} sales · ${s.stock} stock · ${s.extras} extras` });
+    } else { setExcelStatus({ type: "error", msg: "❌ " + result.error }); }
+    setTimeout(() => setExcelStatus(null), 6000);
+  };
+
+  const endpoints = {
+    sales: { label: "GET /sales", data: sales },
+    stock: { label: "GET /stock", data: liveStock.map(s => ({ nama: s.nama, kategori: s.kategori, satuan: s.satuan,
+      hargaPerUnit: s.hargaPerUnit, stokAwal: s.stokAwal, pemakaian: s.pemakaian, sisa: s.sisa, status: s.status, nilaiStok: s.nilaiStok })) },
+    menus: { label: "GET /menus", data: menuSummary },
+    daily: { label: "GET /sales/daily", data: salesByDate },
+    summary: { label: "GET /summary", data: totals },
+    all: { label: "GET /all", data: { generatedAt: new Date().toISOString(), totals, sales, stock: liveStock, menus: menuSummary, daily: salesByDate } },
+  };
+  const jsonStr = JSON.stringify(endpoints[endpoint].data, null, 2);
+
+  const copyJSON = async () => { try { await navigator.clipboard.writeText(jsonStr); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch (e) {} };
+  const downloadJSON = () => {
+    const blob = new Blob([jsonStr], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = `north-pos-${endpoint}-${today()}.json`; a.click(); URL.revokeObjectURL(url);
+  };
+  const doImport = () => {
+    try {
+      const parsed = JSON.parse(importText);
+      const arr = Array.isArray(parsed) ? parsed : (parsed.sales || []);
+      const valid = arr.filter(s => s.tanggal && s.menu && s.qty);
+      if (valid.length === 0) { setImportStatus({ type: "error", msg: "Format invalid" }); return; }
+      onBulkImport(valid);
+      setImportStatus({ type: "ok", msg: `✓ ${valid.length} ditambahkan` });
+      setImportText("");
+      setTimeout(() => setImportStatus(null), 3000);
+    } catch (e) { setImportStatus({ type: "error", msg: "JSON invalid" }); }
+  };
+
+  return (
+    <div className="fade-in">
+      <PageTitle title="Data & Sync" subtitle="Excel integration · JSON endpoints untuk automation" />
+      <div style={{ marginBottom: "24px" }}>
+        <Panel title="Excel Sync" badge="Source of Truth">
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "12px" }}>
+            <div onDragOver={e => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
+              onDrop={e => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files[0]; if (f) handleFile(f); }}
+              onClick={() => fileInputRef.current?.click()} style={{
+                padding: "22px", borderRadius: "10px", cursor: "pointer",
+                background: dragOver ? C.panelLight : C.bgSoft,
+                border: `2px dashed ${dragOver ? C.accent : C.border}`,
+                textAlign: "center", transition: "all 0.15s" }}>
+              <div style={{ marginBottom: "8px" }}><Icon name="file-up" size={28} color={C.accent} /></div>
+              <div style={{ fontSize: "13px", color: C.cream, fontWeight: 500 }}>Upload Excel</div>
+              <div style={{ fontSize: "11px", color: C.textMuted, marginTop: "3px" }}>Drag & drop atau klik</div>
+              <input ref={fileInputRef} type="file" accept=".xlsx,.xlsm,.xls" onChange={e => handleFile(e.target.files[0])} style={{ display: "none" }} />
+            </div>
+            <div onClick={onExcelExport} style={{
+              padding: "22px", borderRadius: "10px", cursor: "pointer",
+              background: C.bgSoft, border: `2px solid ${C.border}`, textAlign: "center", transition: "all 0.15s" }}
+              onMouseEnter={e => { e.currentTarget.style.background = C.panelLight; e.currentTarget.style.borderColor = C.accent; }}
+              onMouseLeave={e => { e.currentTarget.style.background = C.bgSoft; e.currentTarget.style.borderColor = C.border; }}>
+              <div style={{ marginBottom: "8px" }}><Icon name="file-down" size={28} color={C.ok} /></div>
+              <div style={{ fontSize: "13px", color: C.cream, fontWeight: 500 }}>Download Excel</div>
+              <div style={{ fontSize: "11px", color: C.textMuted, marginTop: "3px" }}>5 sheet lengkap</div>
+            </div>
+          </div>
+          {excelStatus && <div style={{ padding: "9px 12px", borderRadius: "7px", fontSize: "12px", marginBottom: "6px",
+            background: excelStatus.type === "error" ? C.danger + "22" : excelStatus.type === "ok" ? C.ok + "22" : C.bgSoft,
+            color: excelStatus.type === "error" ? C.danger : excelStatus.type === "ok" ? C.ok : C.textMuted,
+            border: `1px solid ${excelStatus.type === "error" ? C.danger : excelStatus.type === "ok" ? C.ok : C.border}` }}>{excelStatus.msg}</div>}
+        </Panel>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", marginBottom: "24px" }}>
+        <Panel title="JSON Endpoints">
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            {Object.entries(endpoints).map(([k, v]) => (
+              <button key={k} onClick={() => setEndpoint(k)} style={{ padding: "9px 12px", textAlign: "left",
+                background: endpoint === k ? C.espresso : C.bgSoft,
+                border: `1px solid ${endpoint === k ? C.accent : C.border}`, borderRadius: "7px", color: C.cream,
+                display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="mono" style={{ fontSize: "12px" }}>{v.label}</span>
+                <span style={{ fontSize: "10px", color: C.textMuted }}>{Array.isArray(v.data) ? `${v.data.length} rec` : "object"}</span>
+              </button>
+            ))}
+          </div>
+        </Panel>
+        <Panel title={endpoints[endpoint].label} actions={
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button onClick={copyJSON} style={btnSecondary}><Icon name={copied ? "check" : "copy"} size={12} /> {copied ? "Copied" : "Copy"}</button>
+            <button onClick={downloadJSON} style={btnSecondary}><Icon name="download" size={12} /> JSON</button>
+          </div>
+        }>
+          <pre className="mono" style={{ background: C.bg, padding: "12px", borderRadius: "7px",
+            border: `1px solid ${C.border}`, color: C.cream, fontSize: "11px",
+            maxHeight: "350px", overflow: "auto", margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{jsonStr}</pre>
+        </Panel>
+      </div>
+      <Panel title="Bulk Import Sales">
+        <textarea value={importText} onChange={e => setImportText(e.target.value)}
+          placeholder='[{"tanggal":"2026-05-13","menu":"North","size":250,"qty":2}]'
+          style={{ width: "100%", minHeight: "100px", padding: "10px", background: C.bg, color: C.cream,
+            border: `1px solid ${C.border}`, borderRadius: "7px", fontFamily: "Geist Mono, monospace", fontSize: "12px", resize: "vertical" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "10px", flexWrap: "wrap", gap: "8px" }}>
+          <div style={{ fontSize: "12px",
+            color: importStatus?.type === "error" ? C.danger : importStatus?.type === "ok" ? C.ok : C.textMuted }}>
+            {importStatus?.msg || ""}
+          </div>
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button onClick={() => setImportText('[\n  {"tanggal":"' + today() + '","menu":"North","size":250,"qty":2}\n]')} style={btnSecondary}>Contoh</button>
+            <button onClick={doImport} disabled={!importText.trim()} style={{ ...btnPrimary, opacity: importText.trim() ? 1 : 0.5 }}>
+              <Icon name="upload" size={12} /> Import
+            </button>
+          </div>
+        </div>
+      </Panel>
+      <div style={{ marginTop: "24px", padding: "14px", background: C.bgSoft, borderRadius: "10px", border: `1px solid ${C.border}` }}>
+        <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: "10px" }}>Danger Zone</div>
+        <button onClick={onReset} style={{ ...btnSecondary, color: C.danger, borderColor: C.danger + "55" }}>
+          <Icon name="trash-2" size={12} /> Hapus semua penjualan
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ============ SHARED COMPONENTS ============
+function PageTitle({ title, subtitle }) {
+  return <div style={{ marginBottom: "20px" }}>
+    <h1 className="serif" style={{ fontSize: "32px", color: C.cream, lineHeight: 1 }}>{title}</h1>
+    {subtitle && <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "5px" }}>{subtitle}</div>}
+  </div>;
+}
+function SectionTitle({ title }) {
+  return <div style={{ fontSize: "11px", color: C.textMuted, letterSpacing: "0.15em",
+    textTransform: "uppercase", marginBottom: "10px", fontWeight: 600 }}>{title}</div>;
+}
+function Panel({ title, badge, actions, children }) {
+  return <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: "11px", overflow: "hidden" }}>
+    {(title || actions) && <div style={{ padding: "12px 16px", borderBottom: `1px solid ${C.border}`,
+      display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <span className="serif" style={{ fontSize: "17px", color: C.cream }}>{title}</span>
+        {badge && <span style={{ background: C.danger, color: C.bg, fontSize: "10px",
+          fontWeight: 700, padding: "2px 7px", borderRadius: "10px" }}>{badge}</span>}
+      </div>
+      {actions}
+    </div>}
+    <div style={{ padding: "14px 16px" }}>{children}</div>
+  </div>;
+}
+function KPI({ label, value, sub, accent = C.cream }) {
+  return <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: "11px", padding: "14px" }}>
+    <div style={{ fontSize: "10px", color: C.textMuted, letterSpacing: "0.15em", textTransform: "uppercase",
+      fontWeight: 600, marginBottom: "10px" }}>{label}</div>
+    <div className="serif" style={{ fontSize: "22px", color: accent, lineHeight: 1 }}>{value}</div>
+    {sub && <div style={{ fontSize: "11px", color: C.textMuted, marginTop: "5px" }}>{sub}</div>}
+  </div>;
+}
+function StatusBadge({ status }) {
+  const bg = statusColor(status);
+  return <span style={{ display: "inline-block", padding: "2px 8px", borderRadius: "9px",
+    background: bg + "22", color: bg, fontSize: "9px", fontWeight: 700, letterSpacing: "0.1em" }}>{status}</span>;
+}
+function statusColor(status) {
+  switch (status) {
+    case "HABIS": case "KRITIS": return C.danger;
+    case "RENDAH": return C.warn;
+    case "AMAN": return C.ok;
+    default: return C.textMuted;
+  }
+}
+
+const inputStyle = { background: C.bg, color: C.cream, border: `1px solid ${C.border}`,
+  borderRadius: "7px", padding: "8px 11px", fontSize: "13px", width: "100%" };
+const qtyBtnStyle = { width: "26px", height: "26px", borderRadius: "6px", background: C.bgSoft,
+  color: C.cream, border: `1px solid ${C.border}`,
+  display: "inline-flex", alignItems: "center", justifyContent: "center" };
+const btnPrimary = { display: "inline-flex", alignItems: "center", gap: "6px", padding: "8px 13px",
+  borderRadius: "7px", background: `linear-gradient(135deg, ${C.espresso}, ${C.accent})`,
+  color: C.bg, border: "none", fontSize: "12px", fontWeight: 600 };
+const btnSecondary = { display: "inline-flex", alignItems: "center", gap: "6px", padding: "7px 11px",
+  borderRadius: "7px", background: "transparent", color: C.cream,
+  border: `1px solid ${C.border}`, fontSize: "12px" };
+const pinBtnStyle = { padding: "16px", borderRadius: "12px", background: C.bgSoft, color: C.cream,
+  border: `1px solid ${C.border}`, fontSize: "20px", fontWeight: 500,
+  display: "inline-flex", alignItems: "center", justifyContent: "center" };
+const tableStyle = { width: "100%", borderCollapse: "collapse" };
+const thStyle = { textAlign: "left", padding: "7px 9px", fontSize: "10px", color: C.textMuted,
+  letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 600, borderBottom: `1px solid ${C.border}` };
+const tdStyle = { padding: "9px", fontSize: "13px", color: C.text, borderBottom: `1px solid ${C.bgSoft}` };
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
